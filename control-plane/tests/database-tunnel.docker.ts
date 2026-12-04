@@ -57,6 +57,7 @@ import {
   DeleteBucketCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  type GetObjectCommandOutput,
   ListObjectsV2Command,
   S3Client,
 } from '@aws-sdk/client-s3'
@@ -464,12 +465,18 @@ test(
           })
           assert.equal(targetResponse.statusCode, 201, targetResponse.body)
           const targetId = targetResponse.json().id as string
-          // Docker agents need a host-gateway URL; the API-side S3 client uses the mapped port.
+          // WAL-G uses container DNS; the control plane reads via the mapped port.
+          docker([
+            'network',
+            'connect',
+            '--alias',
+            'minio',
+            postgresPlan.network,
+            process.env.FLEET_DB_MINIO_CONTAINER!,
+          ])
           await workerContext.db
             .update(databaseBackupTargets)
-            .set({
-              endpoint: endpoint.replace('127.0.0.1', 'host.docker.internal'),
-            })
+            .set({ endpoint: 'http://minio:9000' })
             .where(eq(databaseBackupTargets.id, targetId))
           const assigned = await api.inject({
             method: 'PUT',
@@ -549,18 +556,6 @@ test(
           const dump = decryptBackup(workerContext, backupId, sealed)
           assert.equal(dump.subarray(0, 5).toString(), 'PGDMP')
           assert.equal(sealed.length, backup!.sizeBytes)
-          docker([
-            'network',
-            'connect',
-            '--alias',
-            'minio',
-            postgresPlan.network,
-            process.env.FLEET_DB_MINIO_CONTAINER!,
-          ])
-          await workerContext.db
-            .update(databaseBackupTargets)
-            .set({ endpoint: 'http://minio:9000' })
-            .where(eq(databaseBackupTargets.id, targetId))
           const baseQueued = await api.inject({
             method: 'POST',
             url: `${targets.replace('/backup-targets', '')}/databases/${postgresId}/base-backups`,
@@ -582,6 +577,30 @@ test(
             `WAL-G base backup failed with ${baseBackup!.errorCode ?? 'no error code'}`,
           )
           assert.match(String(baseBackup!.recoveryPoint.backupName), /^base_/)
+          assert.ok(baseBackup!.verifiedAt)
+          assert.ok(
+            baseBackup!.manifest.some(({ key }) =>
+              key.includes('/tar_partitions/'),
+            ),
+          )
+          assert.equal(
+            baseBackup!.sizeBytes,
+            baseBackup!.manifest.reduce(
+              (bytes, entry) => bytes + entry.sizeBytes,
+              0,
+            ),
+          )
+          for (const entry of baseBackup!.manifest) {
+            const storedObject: GetObjectCommandOutput = await backupS3.send(
+              new GetObjectCommand({ Bucket: backupBucket, Key: entry.key }),
+            )
+            const bytes = await storedObject.Body!.transformToByteArray()
+            assert.equal(bytes.byteLength, entry.sizeBytes)
+            assert.equal(
+              createHash('sha256').update(bytes).digest('hex'),
+              entry.checksumSha256,
+            )
+          }
           const walPrefix = databaseBackupPrefix('e2e', fleetId, postgresId, 1)
           let continuationToken: string | undefined
           do {
@@ -652,6 +671,10 @@ test(
               throw new Error('WAL segment did not reach the MinIO archive')
             await delay(500)
           }
+          await workerContext.db
+            .update(databaseBackupTargets)
+            .set({ endpoint: 'http://minio:9000' })
+            .where(eq(databaseBackupTargets.id, targetId))
           const pitrQueued = await api.inject({
             method: 'POST',
             url: `${backupUrl}/${baseBackupId}/restore`,
@@ -792,6 +815,10 @@ test(
             'verified Fleet-managed WAL-G point-in-time restore in the owned PostgreSQL volume',
           )
           await workerContext.db
+            .update(databaseBackupTargets)
+            .set({ endpoint })
+            .where(eq(databaseBackupTargets.id, targetId))
+          await workerContext.db
             .update(databaseBackupSchedules)
             .set({ nextRunAt: new Date(Date.now() - 1000) })
             .where(eq(databaseBackupSchedules.databaseId, postgresId))
@@ -809,6 +836,7 @@ test(
           assert.equal(scheduledBackup!.state, 'complete')
           assert.equal(scheduledBackup!.kind, 'base')
           assert.ok(scheduledBackup!.verifiedAt)
+          assert.ok(scheduledBackup!.manifest.length > 1)
           const [schedule] = await workerContext.db
             .select()
             .from(databaseBackupSchedules)
@@ -828,10 +856,6 @@ test(
           assert.ok(scheduledAudit)
           await restartedWorker.close()
           restartedWorker = undefined
-          await workerContext.db
-            .update(databaseBackupTargets)
-            .set({ endpoint })
-            .where(eq(databaseBackupTargets.id, targetId))
           const downloaded = await api.inject({
             method: 'GET',
             url: `${backupUrl}/${backupId}/download`,

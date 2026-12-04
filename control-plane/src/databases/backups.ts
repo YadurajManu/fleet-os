@@ -9,7 +9,7 @@ import {
 } from 'node:crypto'
 import { PassThrough, Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, ne } from 'drizzle-orm'
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
@@ -34,8 +34,9 @@ import { recordAudit } from '../lib/audit.js'
 import { openSecret, sealSecret } from '../lib/crypto.js'
 import { runtimeIntent } from './lifecycle.js'
 import { enqueueDatabaseOperation } from './operations.js'
-import type { EngineCommand } from './engines.js'
+import { databaseBackupPrefix, type EngineCommand } from './engines.js'
 import type { DatabaseIdentity, DatabaseTunnel } from './tunnel.js'
+import { readWalGBaseManifest } from './wal-g-manifest.js'
 
 const targetCredentials = z.object({
   accessKeyId: z.string().min(1),
@@ -1114,11 +1115,13 @@ export async function runDatabaseBackup(
     : []
   if (!backup || !target || database.status !== 'running')
     throw new Error('backup_identity_changed')
+  const startedAt = backup.startedAt ?? new Date()
   await ctx.db
     .update(databaseBackups)
-    .set({ state: 'running', errorCode: null, startedAt: new Date() })
+    .set({ state: 'running', errorCode: null, startedAt })
     .where(eq(databaseBackups.id, backup.id))
   if (backup.kind === 'base') {
+    let failureCode = 'base_backup_failed'
     try {
       if (database.engine !== 'postgres')
         throw new Error('backup_engine_mismatch')
@@ -1130,7 +1133,7 @@ export async function runDatabaseBackup(
             timeoutMs: 60 * 60 * 1000,
             command: {
               command: args,
-              env: { AWS_ENDPOINT: target.endpoint, PGUSER: 'fleet_owner' },
+              env: { PGUSER: 'fleet_owner' },
             },
           },
           signal,
@@ -1172,43 +1175,89 @@ export async function runDatabaseBackup(
         if (!parsed.success) throw new Error('wal_g_backup_list_invalid')
         return parsed.data
       }
-      const before = new Set(
-        (await readBackups()).map((item) => item.backup_name),
-      )
-      await progress('backup', 30)
-      await run(['wal-g', 'backup-push', '/var/lib/postgresql/data/pgdata'])
+      let recoveryPoint = backup.recoveryPoint
+      if (typeof recoveryPoint.backupName !== 'string') {
+        const before = new Set(
+          (await readBackups()).map((item) => item.backup_name),
+        )
+        await progress('backup', 30)
+        await run(['wal-g', 'backup-push', '/var/lib/postgresql/data/pgdata'])
+        const [base, duplicate] = (await readBackups()).filter(
+          (item) => !before.has(item.backup_name),
+        )
+        if (!base || duplicate) throw new Error('wal_g_backup_not_identified')
+        recoveryPoint = {
+          format: 'wal-g-v1',
+          backupName: base.backup_name,
+          ...(base.start_time ? { startTime: base.start_time } : {}),
+          ...(base.finish_time ? { finishTime: base.finish_time } : {}),
+        }
+        await ctx.db
+          .update(databaseBackups)
+          .set({ recoveryPoint })
+          .where(eq(databaseBackups.id, backup.id))
+      }
+
+      failureCode = 'base_backup_manifest_failed'
       await progress('verify', 90)
-      const created = (await readBackups()).find(
-        (item) => !before.has(item.backup_name),
-      )
-      if (!created) throw new Error('wal_g_backup_not_visible')
-      await ctx.db
-        .update(databaseBackups)
-        .set({
-          state: 'complete',
-          recoveryPoint: {
-            format: 'wal-g-v1',
-            backupName: created.backup_name,
-            ...(created.start_time ? { startTime: created.start_time } : {}),
-            ...(created.finish_time ? { finishTime: created.finish_time } : {}),
-          },
-          startedAt: backup.startedAt ?? new Date(),
-          finishedAt: new Date(),
-          verifiedAt: new Date(),
-        })
-        .where(eq(databaseBackups.id, backup.id))
-      await progress('commit', 100)
+      const client = new S3Client({
+        endpoint: target.endpoint,
+        forcePathStyle: true,
+        region: target.region,
+        credentials: targetCredentials.parse(
+          JSON.parse(
+            openSecret(
+              target.encryptedCredentials,
+              ctx.config.SECRETS_MASTER_KEY,
+            ),
+          ),
+        ),
+        maxAttempts: 2,
+      })
+      try {
+        const storage = await readWalGBaseManifest(
+          client,
+          target.bucket,
+          databaseBackupPrefix(
+            target.prefix,
+            database.fleetId,
+            database.id,
+            backup.generation,
+          ),
+          String(recoveryPoint.backupName),
+          signal,
+        )
+        signal.throwIfAborted()
+        const finishedAt = new Date()
+        await ctx.db
+          .update(databaseBackups)
+          .set({
+            ...storage,
+            state: 'complete',
+            finishedAt,
+            verifiedAt: finishedAt,
+          })
+          .where(eq(databaseBackups.id, backup.id))
+      } finally {
+        client.destroy()
+      }
     } catch (error) {
       await ctx.db
         .update(databaseBackups)
         .set({
           state: 'failed',
-          errorCode: 'base_backup_failed',
+          errorCode: failureCode,
           finishedAt: new Date(),
         })
-        .where(eq(databaseBackups.id, backup.id))
+        .where(
+          and(
+            eq(databaseBackups.id, backup.id),
+            ne(databaseBackups.state, 'complete'),
+          ),
+        )
       throw error
     }
+    await progress('commit', 100)
     return
   }
   const credentials = targetCredentials.parse(
@@ -1366,7 +1415,7 @@ export async function runDatabaseBackup(
           format: 'fleet-aes-256-gcm-v1',
           nonce: nonce.toString('base64'),
         },
-        startedAt: backup.startedAt ?? new Date(),
+        startedAt,
         finishedAt: new Date(),
         verifiedAt: new Date(),
       })
