@@ -578,6 +578,13 @@ test(
           )
           assert.match(String(baseBackup!.recoveryPoint.backupName), /^base_/)
           assert.ok(baseBackup!.verifiedAt)
+          assert.match(
+            String(baseBackup!.recoveryPoint.walStartLsn),
+            /^[0-9A-F]+\/[0-9A-F]+$/,
+          )
+          assert.ok(
+            baseBackup!.manifest.some(({ key }) => key.includes('/wal_005/')),
+          )
           assert.ok(
             baseBackup!.manifest.some(({ key }) =>
               key.includes('/tar_partitions/'),

@@ -1200,6 +1200,14 @@ export async function runDatabaseBackup(
 
       failureCode = 'base_backup_manifest_failed'
       await progress('verify', 90)
+      const segmentSize = await run([
+        'psql',
+        '-XAt',
+        '-v',
+        'ON_ERROR_STOP=1',
+        '-c',
+        "SELECT pg_size_bytes(current_setting('wal_segment_size'))",
+      ])
       const client = new S3Client({
         endpoint: target.endpoint,
         forcePathStyle: true,
@@ -1215,7 +1223,7 @@ export async function runDatabaseBackup(
         maxAttempts: 2,
       })
       try {
-        const storage = await readWalGBaseManifest(
+        const { wal, ...storage } = await readWalGBaseManifest(
           client,
           target.bucket,
           databaseBackupPrefix(
@@ -1225,6 +1233,7 @@ export async function runDatabaseBackup(
             backup.generation,
           ),
           String(recoveryPoint.backupName),
+          Number(segmentSize.trim()),
           signal,
         )
         signal.throwIfAborted()
@@ -1234,6 +1243,7 @@ export async function runDatabaseBackup(
           .set({
             ...storage,
             state: 'complete',
+            recoveryPoint: { ...recoveryPoint, ...wal },
             finishedAt,
             verifiedAt: finishedAt,
           })

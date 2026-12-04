@@ -141,44 +141,66 @@ test('target connectivity writes, reads, verifies and removes only its MinIO pro
   assert.ok(target!.lastTestedAt)
 })
 
-test('WAL-G inventory reads the exact base from MinIO and requires its sentinel and payload', async () => {
+test('WAL-G inventory requires the exact base and all WAL segments through its finish LSN', async () => {
   const archive = `${prefix}/generation-1`
-  const name = 'base_000000010000000000000002'
+  const first = '0000000100200000000000FF'
+  const last = '000000010020000100000000'
+  const name = `base_${first}`
   const base = `${archive}/basebackups_005/${name}`
   const sentinel = `${base}_backup_stop_sentinel.json`
   const payload = `${base}/tar_partitions/part_001.tar.lz4`
+  const lastWal = `${archive}/wal_005/${last}.lz4`
   const entries = [
-    [sentinel, '{"finished":true}'],
+    [sentinel, `{"LSN":${0x200000ff000029n},"FinishLSN":${0x20000101000000n}}`],
     [payload, 'base partition bytes'],
+    [`${archive}/wal_005/${first}.lz4`, 'first WAL segment'],
+    [lastWal, 'last WAL segment'],
     [`${base}-another/tar_partitions/part_001.tar.lz4`, 'another base'],
-    [`${archive}/wal_005/000000010000000000000002.lz4`, 'shared WAL'],
+    [`${archive}/wal_005/000000010020000100000001.lz4`, 'later WAL'],
+    [`${archive}/wal_005/000000020020000100000000.lz4`, 'another timeline'],
   ] as const
   const inventory = () =>
-    readWalGBaseManifest(s3, bucket, archive, name, AbortSignal.timeout(10_000))
+    readWalGBaseManifest(
+      s3,
+      bucket,
+      archive,
+      name,
+      16 * 1024 * 1024,
+      AbortSignal.timeout(10_000),
+    )
   const remove = (key: string) =>
     s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }))
+  const upload = ([Key, Body]: (typeof entries)[number]) =>
+    s3.send(new PutObjectCommand({ Bucket: bucket, Key, Body }))
   try {
-    for (const [Key, Body] of entries.slice(1))
-      await s3.send(new PutObjectCommand({ Bucket: bucket, Key, Body }))
+    for (const entry of entries.slice(1))
+      if (entry[0] !== lastWal) await upload(entry)
     await assert.rejects(inventory(), { name: 'NoSuchKey' })
-    await s3.send(
-      new PutObjectCommand({
-        Bucket: bucket,
-        Key: sentinel,
-        Body: entries[0][1],
-      }),
-    )
+    await upload(entries[0])
+    await assert.rejects(inventory(), { name: 'NoSuchKey' })
+    await upload(entries[3])
     const result = await inventory()
     assert.equal(result.objectPrefix, base)
+    assert.deepEqual(result.wal, {
+      walStartLsn: '200000/FF000029',
+      walFinishLsn: '200001/1000000',
+      walFirstSegment: first,
+      walLastSegment: last,
+      walSegmentSizeBytes: 16 * 1024 * 1024,
+    })
+    const expected = entries.slice(0, 4)
     assert.deepEqual(
       result.manifest,
-      entries.slice(0, 2).map(([key, body]) => ({
+      expected.map(([key, body]) => ({
         key,
         sizeBytes: Buffer.byteLength(body),
         checksumSha256: createHash('sha256').update(body).digest('hex'),
       })),
     )
-    assert.equal(result.sizeBytes, entries[0][1].length + entries[1][1].length)
+    assert.equal(
+      result.sizeBytes,
+      expected.reduce((size, [, body]) => size + Buffer.byteLength(body), 0),
+    )
     await remove(payload)
     await assert.rejects(inventory(), /wal_g_backup_payload_missing/)
   } finally {
