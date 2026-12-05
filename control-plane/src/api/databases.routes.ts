@@ -36,6 +36,7 @@ import {
   createDatabaseBackup,
   createDatabaseRestore,
   downloadDatabaseBackup,
+  getDatabaseWalCoverage,
   listDatabaseBackups,
 } from '../databases/backups.js'
 
@@ -210,6 +211,23 @@ export async function databaseRoutes(app: FastifyInstance) {
           databaseId,
         }),
       }
+    },
+  )
+  app.get(
+    base + '/:databaseId/backups/:backupId/wal-coverage',
+    { preHandler: requireFleetPermission('database.read') },
+    async (request, reply) => {
+      const { backupId, ...backupScope } = parseRequest(
+        detail.extend({ backupId: z.string().uuid() }),
+        request.params,
+      )
+      reply.header('Cache-Control', 'no-store')
+      return getDatabaseWalCoverage(
+        ctx,
+        backupScope,
+        backupId,
+        AbortSignal.timeout(15000),
+      )
     },
   )
   app.post(

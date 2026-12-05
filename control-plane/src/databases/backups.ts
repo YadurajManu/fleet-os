@@ -36,7 +36,11 @@ import { runtimeIntent } from './lifecycle.js'
 import { enqueueDatabaseOperation } from './operations.js'
 import { databaseBackupPrefix, type EngineCommand } from './engines.js'
 import type { DatabaseIdentity, DatabaseTunnel } from './tunnel.js'
-import { readWalGBaseManifest } from './wal-g-manifest.js'
+import {
+  inspectWalCoverage,
+  readWalGBaseManifest,
+  walCoverageBounds,
+} from './wal-g-manifest.js'
 
 const targetCredentials = z.object({
   accessKeyId: z.string().min(1),
@@ -304,6 +308,90 @@ export async function listDatabaseBackups(
     .from(databaseBackups)
     .where(eq(databaseBackups.databaseId, database.id))
     .orderBy(asc(databaseBackups.createdAt))
+}
+
+export async function getDatabaseWalCoverage(
+  ctx: AppContext,
+  scope: { fleetId: string; project: string; databaseId: string },
+  backupId: string,
+  signal: AbortSignal,
+) {
+  const [row] = await ctx.db
+    .select({ backup: databaseBackups, target: databaseBackupTargets })
+    .from(databaseBackups)
+    .innerJoin(
+      tenantDatabases,
+      eq(tenantDatabases.id, databaseBackups.databaseId),
+    )
+    .leftJoin(
+      databaseBackupTargets,
+      and(
+        eq(databaseBackupTargets.id, databaseBackups.targetId),
+        eq(databaseBackupTargets.fleetId, scope.fleetId),
+        eq(databaseBackupTargets.project, scope.project),
+      ),
+    )
+    .where(
+      and(
+        eq(databaseBackups.id, backupId),
+        eq(databaseBackups.databaseId, scope.databaseId),
+        eq(tenantDatabases.fleetId, scope.fleetId),
+        eq(tenantDatabases.project, scope.project),
+      ),
+    )
+  if (!row) throw ApiError.notFound('Database backup')
+  const { backup, target } = row
+  const bounds = walCoverageBounds.safeParse(backup.recoveryPoint)
+  if (
+    backup.engine !== 'postgres' ||
+    backup.kind !== 'base' ||
+    backup.state !== 'complete' ||
+    !backup.verifiedAt ||
+    backup.recoveryPoint.format !== 'wal-g-v1' ||
+    !bounds.success
+  )
+    throw ApiError.conflict(
+      'database_wal_bounds_unavailable',
+      'Choose a verified PostgreSQL base backup with recorded WAL bounds.',
+    )
+  if (!target)
+    throw ApiError.conflict(
+      'database_backup_target_unavailable',
+      'The original backup target is no longer available.',
+    )
+  const client = new S3Client({
+    endpoint: target.endpoint,
+    forcePathStyle: true,
+    region: target.region,
+    credentials: targetCredentials.parse(
+      JSON.parse(
+        openSecret(target.encryptedCredentials, ctx.config.SECRETS_MASTER_KEY),
+      ),
+    ),
+    maxAttempts: 2,
+  })
+  try {
+    const coverage = await inspectWalCoverage(
+      client,
+      target.bucket,
+      databaseBackupPrefix(
+        target.prefix,
+        scope.fleetId,
+        scope.databaseId,
+        backup.generation,
+      ),
+      bounds.data,
+      signal,
+    )
+    return { backupId, ...coverage }
+  } catch {
+    throw ApiError.unavailable(
+      'database_wal_coverage_unavailable',
+      'Could not read the backup target WAL listing. Check the target and retry.',
+    )
+  } finally {
+    client.destroy()
+  }
 }
 
 export async function createDatabaseRestore(

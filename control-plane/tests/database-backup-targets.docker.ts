@@ -19,7 +19,14 @@ import {
 } from '../src/api/context.js'
 import { loadConfig } from '../src/config.js'
 import { buildServer } from '../src/server.js'
-import { databaseBackupTargets, orgs, users } from '../src/db/schema.js'
+import {
+  databaseBackups,
+  databaseBackupTargets,
+  orgs,
+  tenantDatabases,
+  users,
+} from '../src/db/schema.js'
+import { databaseBackupPrefix } from '../src/databases/engines.js'
 import { readWalGBaseManifest } from '../src/databases/wal-g-manifest.js'
 
 const endpoint = process.env.FLEET_DB_MINIO_ENDPOINT!
@@ -205,5 +212,134 @@ test('WAL-G inventory requires the exact base and all WAL segments through its f
     await assert.rejects(inventory(), /wal_g_backup_payload_missing/)
   } finally {
     await Promise.all(entries.map(([key]) => remove(key)))
+  }
+})
+
+test('WAL coverage API reports the first gap in the selected base timeline', async () => {
+  const project = 'backup-target-docker'
+  const databaseId = randomUUID()
+  const backupId = randomUUID()
+  const path = `/fleets/${fleetId}/projects/${project}/databases/${databaseId}/backups/${backupId}/wal-coverage`
+  const headers = { authorization: `Bearer ${accessToken}` }
+  const first = '0000000100000000000000FF'
+  const required = '000000010000000100000000'
+  const next = '000000010000000100000001'
+  const later = '000000010000000100000002'
+  const archive = databaseBackupPrefix(prefix, fleetId, databaseId, 1)
+  const key = (segment: string) => `${archive}/wal_005/${segment}.lz4`
+  const segments = [
+    first,
+    required,
+    next,
+    later,
+    '000000010000000000000100', // impossible segment index for 16 MiB WAL
+    '000000020000000100000001', // same position on a different timeline
+  ]
+  const write = (segment: string) =>
+    s3.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: key(segment),
+        Body: 'WAL object',
+      }),
+    )
+
+  await ctx.db.insert(tenantDatabases).values({
+    id: databaseId,
+    fleetId,
+    project,
+    name: 'wal-coverage',
+    engine: 'postgres',
+    version: '17',
+    volumeName: `wal-coverage-${databaseId}`,
+    memoryMb: 512,
+    cpu: 0.5,
+    diskMb: 1024,
+  })
+  const recoveryPoint = {
+    format: 'wal-g-v1',
+    backupName: `base_${first}`,
+    walFirstSegment: first,
+    walLastSegment: required,
+    walSegmentSizeBytes: 16 * 1024 * 1024,
+  }
+  try {
+    await ctx.db.insert(databaseBackups).values({
+      id: backupId,
+      databaseId,
+      targetId,
+      generation: 1,
+      engine: 'postgres',
+      engineVersion: '17',
+      kind: 'base',
+      state: 'complete',
+      objectPrefix: `${archive}/basebackups_005/base_${first}`,
+      recoveryPoint,
+      verifiedAt: new Date(),
+    })
+    const read = async () => {
+      const res = await app.inject({ url: path, headers })
+      assert.equal(res.statusCode, 200, res.body)
+      assert.equal(res.headers['cache-control'], 'no-store')
+      return res.json()
+    }
+    assert.equal((await app.inject({ url: path })).statusCode, 401)
+    assert.equal(
+      (
+        await app.inject({
+          url: path.replace(project, 'wrong-project'),
+          headers,
+        })
+      ).statusCode,
+      404,
+    )
+    await Promise.all(
+      segments
+        .filter((segment) => segment !== first && segment !== next)
+        .map(write),
+    )
+    const missingBase = await read()
+    assert.equal(missingBase.baseCovered, false)
+    assert.equal(missingBase.lastContiguousSegment, null)
+    assert.equal(missingBase.firstMissingSegment, first)
+
+    await write(first)
+    assert.deepEqual(await read(), {
+      backupId,
+      timeline: '00000001',
+      firstSegment: first,
+      baseRequiredThroughSegment: required,
+      lastContiguousSegment: required,
+      firstMissingSegment: next,
+      baseCovered: true,
+      scanLimitReached: false,
+    })
+    await write(next)
+    const extended = await read()
+    assert.equal(extended.lastContiguousSegment, later)
+    assert.equal(extended.firstMissingSegment, '000000010000000100000003')
+
+    await ctx.db
+      .update(databaseBackups)
+      .set({
+        recoveryPoint: {
+          format: recoveryPoint.format,
+          backupName: recoveryPoint.backupName,
+        },
+      })
+      .where(eq(databaseBackups.id, backupId))
+    const older = await app.inject({ url: path, headers })
+    assert.equal(older.statusCode, 409, older.body)
+    assert.equal(older.json().error.code, 'database_wal_bounds_unavailable')
+  } finally {
+    await ctx.db.delete(databaseBackups).where(eq(databaseBackups.id, backupId))
+    await ctx.db
+      .delete(tenantDatabases)
+      .where(eq(tenantDatabases.id, databaseId))
+    await Promise.all(
+      segments.map((segment) =>
+        s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key(segment) })),
+      ),
+    )
   }
 })

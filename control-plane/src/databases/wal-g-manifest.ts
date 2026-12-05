@@ -5,8 +5,102 @@ import {
   paginateListObjectsV2,
   type S3Client,
 } from '@aws-sdk/client-s3'
+import { z } from 'zod'
 
 const objectLimit = 10_000
+const segmentBytes = z
+  .number()
+  .int()
+  .min(2 ** 20)
+  .max(2 ** 30)
+  .refine((size) => Number.isInteger(Math.log2(size)))
+const segmentName = z.string().regex(/^[0-9A-F]{24}$/)
+export const walCoverageBounds = z.object({
+  walFirstSegment: segmentName,
+  walLastSegment: segmentName,
+  walSegmentSizeBytes: segmentBytes,
+})
+
+function segmentSequence(timeline: string, size: number) {
+  const perLog = 2n ** 32n / BigInt(size)
+  return {
+    name(index: bigint) {
+      return (
+        timeline +
+        [index / perLog, index % perLog]
+          .map((part) => part.toString(16).toUpperCase().padStart(8, '0'))
+          .join('')
+      )
+    },
+    index(name: string) {
+      const log = BigInt(`0x${name.slice(8, 16)}`)
+      const segment = BigInt(`0x${name.slice(16, 24)}`)
+      if (segment >= perLog || !name.startsWith(timeline)) return null
+      return log * perLog + segment
+    },
+    end: 2n ** 32n * perLog,
+  }
+}
+
+export async function inspectWalCoverage(
+  client: S3Client,
+  bucket: string,
+  archivePrefix: string,
+  bounds: z.infer<typeof walCoverageBounds>,
+  signal: AbortSignal,
+) {
+  const timeline = bounds.walFirstSegment.slice(0, 8)
+  const sequence = segmentSequence(timeline, bounds.walSegmentSizeBytes)
+  const first = sequence.index(bounds.walFirstSegment)
+  const required = sequence.index(bounds.walLastSegment)
+  if (
+    timeline === '00000000' ||
+    first === null ||
+    required === null ||
+    required < first
+  )
+    throw new Error('wal_g_wal_bounds_invalid')
+
+  const directory = `${archivePrefix}/wal_005/`
+  let next = first
+  const result = (
+    firstMissingSegment: string | null,
+    scanLimitReached = false,
+  ) => ({
+    timeline,
+    firstSegment: bounds.walFirstSegment,
+    baseRequiredThroughSegment: bounds.walLastSegment,
+    lastContiguousSegment: next > first ? sequence.name(next - 1n) : null,
+    firstMissingSegment,
+    baseCovered: next > required,
+    scanLimitReached,
+  })
+  let inspected = 0
+  for await (const page of paginateListObjectsV2(
+    { client, pageSize: 1000 },
+    {
+      Bucket: bucket,
+      Prefix: directory + timeline,
+      StartAfter: directory + bounds.walFirstSegment,
+    },
+    { abortSignal: signal },
+  )) {
+    for (const object of page.Contents ?? []) {
+      if (++inspected > objectLimit) return result(null, true)
+      if (!object.Key?.startsWith(directory)) continue
+      const match = /^([0-9A-F]{24})\.lz4$/.exec(
+        object.Key.slice(directory.length),
+      )
+      if (!match?.[1] || !object.Size) continue
+      const index = sequence.index(match[1])
+      if (index === null || index < next) continue
+      if (index > next) return result(sequence.name(next))
+      next++
+      if (next === sequence.end) return result(null)
+    }
+  }
+  return result(sequence.name(next))
+}
 
 function walBounds(
   sentinel: string,
@@ -29,12 +123,7 @@ function walBounds(
     metadata?.DeltaFrom !== undefined
   )
     throw new Error('wal_g_wal_bounds_invalid')
-  if (
-    !Number.isInteger(segmentSizeBytes) ||
-    segmentSizeBytes < 2 ** 20 ||
-    segmentSizeBytes > 2 ** 30 ||
-    (segmentSizeBytes & (segmentSizeBytes - 1)) !== 0
-  )
+  if (!segmentBytes.safeParse(segmentSizeBytes).success)
     throw new Error('wal_g_wal_segment_size_invalid')
 
   const startLsn = BigInt(start)
@@ -48,23 +137,19 @@ function walBounds(
     throw new Error('wal_g_wal_timeline_invalid')
   const timeline = namedSegment.slice(0, 8)
   const segmentSize = BigInt(segmentSizeBytes)
-  const segmentsPerLog = 2n ** 32n / segmentSize
+  const sequence = segmentSequence(timeline, segmentSizeBytes)
   const hex = (value: bigint) => value.toString(16).toUpperCase()
-  const segmentName = (segment: bigint) =>
-    timeline +
-    hex(segment / segmentsPerLog).padStart(8, '0') +
-    hex(segment % segmentsPerLog).padStart(8, '0')
   const first = startLsn / segmentSize
   // A record that ends at a segment boundary belongs to the previous segment.
   const last = (endLsn - 1n) / segmentSize
   if (
-    segmentName(first) !== namedSegment ||
+    sequence.name(first) !== namedSegment ||
     last - first >= BigInt(objectLimit)
   )
     throw new Error('wal_g_wal_bounds_invalid')
 
   const segments = Array.from({ length: Number(last - first + 1n) }, (_, i) =>
-    segmentName(first + BigInt(i)),
+    sequence.name(first + BigInt(i)),
   )
   const formatLsn = (lsn: bigint) =>
     `${hex(lsn >> 32n)}/${hex(lsn & 0xffffffffn)}`
@@ -74,7 +159,7 @@ function walBounds(
       walStartLsn: formatLsn(startLsn),
       walFinishLsn: formatLsn(endLsn),
       walFirstSegment: namedSegment,
-      walLastSegment: segmentName(last),
+      walLastSegment: sequence.name(last),
       walSegmentSizeBytes: segmentSizeBytes,
     },
   }
