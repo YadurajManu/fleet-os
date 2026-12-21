@@ -102,6 +102,57 @@ export const databasesCommand = {
     const fleet = await requireFleet(
       typeof flags.fleet === 'string' ? flags.fleet : undefined,
     )
+    if (action === 'retention') {
+      if (!project)
+        throw new CliError(
+          'usage: fleet db retention <database> [DAYS|off --confirm NAME]',
+          EXIT.usage,
+        )
+      const db = await findDatabase(fleet, project, flags)
+      const path = base(fleet, db.project) + '/' + db.id
+      if (!nameOrId) {
+        const { body } = await request<{
+          schedule: {
+            enabled: boolean
+            retentionDays: number | null
+            nextRunAt: string
+          } | null
+        }>('GET', path + '/backups')
+        if (flags.json)
+          return console.log(JSON.stringify(body.schedule, null, 2))
+        return console.log(
+          body.schedule?.enabled
+            ? 'Next backup ' +
+                body.schedule.nextRunAt +
+                ' · retention ' +
+                (body.schedule.retentionDays
+                  ? body.schedule.retentionDays + ' days'
+                  : 'off')
+            : 'Daily schedule disabled.',
+        )
+      }
+      const days = nameOrId === 'off' ? null : Number(nameOrId)
+      if (
+        flags.confirm !== db.name ||
+        (days !== null && (!Number.isInteger(days) || days < 7 || days > 3650))
+      )
+        throw new CliError(
+          'Choose 7–3650 days or off and pass --confirm with the exact database name. Only scheduled snapshots expire. Shared WAL is preserved.',
+          EXIT.usage,
+        )
+      const { body } = await request('PUT', path + '/retention', {
+        body: { days, confirmation: db.name },
+      })
+      return console.log(
+        flags.json
+          ? JSON.stringify(body, null, 2)
+          : days
+            ? 'Scheduled snapshots expire after ' +
+              days +
+              ' days. At least seven verified snapshots are kept.'
+            : 'Automatic expiration disabled.',
+      )
+    }
     if (action === 'metrics' || action === 'slow' || action === 'alerts') {
       if (!project) throw new CliError('Choose a database.', EXIT.usage)
       const db = await findDatabase(fleet, project, flags)
@@ -455,10 +506,22 @@ export const databasesCommand = {
         return
       }
       if (action === 'backup') {
+        if (
+          flags.base !== undefined &&
+          (flags.base !== true || database.engine !== 'postgres')
+        )
+          throw new CliError(
+            'Use --base only with a PostgreSQL database.',
+            EXIT.usage,
+          )
         const { body } = await request<{
           backupId: string
           operationId: string
-        }>('POST', path, { idempotencyKey: randomUUID() })
+        }>(
+          'POST',
+          flags.base ? path.replace(/\/backups$/, '/base-backups') : path,
+          { idempotencyKey: randomUUID() },
+        )
         if (flags.json) return console.log(JSON.stringify(body, null, 2))
         await waitForOperation(
           fleet,
@@ -673,11 +736,12 @@ export const databasesCommand = {
         matches[0]!.kind === 'base' && typeof flags.to === 'string'
           ? flags.to.startsWith('name:')
             ? { type: 'name' as const, value: flags.to.slice(5) }
-            : Number.isNaN(Date.parse(flags.to))
+            : !/(Z|[+-]\d\d:\d\d)$/.test(flags.to) ||
+                Number.isNaN(Date.parse(flags.to))
               ? null
               : {
                   type: 'time' as const,
-                  value: new Date(flags.to).toISOString(),
+                  value: flags.to,
                 }
           : undefined
       if (recoveryTarget === null)
@@ -926,7 +990,7 @@ export const databasesCommand = {
       return
     }
     throw new CliError(
-      'usage: fleet db list|metrics|alerts|slow|create|start|stop|restart|delete|restore-deleted|link|unlink|connect|exec|shell|import|targets|target|backup|backups|backup-health|wal-coverage|restore|dump …',
+      'usage: fleet db list|metrics|alerts|slow|create|start|stop|restart|delete|restore-deleted|link|unlink|connect|exec|shell|import|targets|target|backup|backups|backup-health|retention|wal-coverage|restore|dump …',
       EXIT.usage,
     )
   },

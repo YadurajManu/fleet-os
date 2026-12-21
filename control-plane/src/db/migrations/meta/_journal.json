@@ -337,6 +337,13 @@
       "when": 1794939509757,
       "tag": "0047_database_backup_schedules",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797832176193,
+      "tag": "0048_database_retention",
+      "breakpoints": true
     }
   ]
 }

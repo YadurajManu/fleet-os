@@ -88,6 +88,7 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
       ['db connect <database>', 'Forward a local TCP port to a running private database'],
       ['db exec <database>', 'Run a Redis command or Postgres SQL through the private tunnel'],
       ['db targets <project>', 'List project backup targets without revealing credentials'],
+      ['db retention <database> [DAYS|off]', 'Inspect or set scheduled snapshot retention with --confirm NAME'],
       ['db metrics <database>', 'Read current engine statistics'],
       ['db slow <database>', 'Show PostgreSQL statement timings by query ID'],
       ['db alerts <database>', 'Check engine and backup alerts'],
@@ -95,7 +96,7 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
       ['db import <database> <file>', 'Apply a plain SQL file to PostgreSQL with --confirm NAME'],
       ['db backup-health <database>', 'Check backup freshness and failures'],
       ['db wal-coverage <database> <backup-id>', 'Inspect PostgreSQL archive continuity'],
-      ['db backup <database>', 'Create an encrypted off-node database backup'],
+      ['db backup <database> [--base]', 'Create an encrypted backup or a PostgreSQL base for recovery'],
       [
         'db backups <database>',
         'List database backup manifests and verification state',

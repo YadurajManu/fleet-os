@@ -286,6 +286,7 @@ export async function setDatabaseBackupTarget(
     const [database] = await tx
       .select({
         id: tenantDatabases.id,
+        backupTargetId: tenantDatabases.backupTargetId,
         engine: tenantDatabases.engine,
         mode: tenantDatabases.mode,
         deletedAt: tenantDatabases.deletedAt,
@@ -345,6 +346,9 @@ export async function setDatabaseBackupTarget(
         .onConflictDoUpdate({
           target: databaseBackupSchedules.databaseId,
           set: {
+            ...(database.backupTargetId !== targetId
+              ? { retentionDays: null }
+              : {}),
             enabled: true,
             nextRunAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
           },

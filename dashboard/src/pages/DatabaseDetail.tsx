@@ -90,6 +90,11 @@ function DatabaseDetailContent({
     () =>
       api<{
         backups: DatabaseBackup[]
+        schedule?: {
+          enabled: boolean
+          retentionDays: number | null
+          nextRunAt: string
+        } | null
         health?: { alerts: string[]; lastBackupAt: string | null; kind: string }
       }>(backupsPath),
     backupsPath,
@@ -224,15 +229,18 @@ function DatabaseDetailContent({
       setLinkBusy(false)
     }
   }
-  async function createBackup() {
+  async function createBackup(baseBackup = false) {
     if (backupBusy || active || !database?.backupTargetId) return
     setBackupBusy(true)
     setError(null)
     try {
-      const accepted = await api<{ operationId: string }>(backupsPath, {
-        method: 'POST',
-        idempotencyKey: databaseRequestKey(),
-      })
+      const accepted = await api<{ operationId: string }>(
+        baseBackup ? path + '/base-backups' : backupsPath,
+        {
+          method: 'POST',
+          idempotencyKey: databaseRequestKey(),
+        },
+      )
       setSubmitted(accepted.operationId)
       result.refetch()
       backupsResult.refetch()
@@ -286,7 +294,7 @@ function DatabaseDetailContent({
         : !/(Z|[+-]\d\d:\d\d)$/.test(pitrTarget) ||
             Number.isNaN(Date.parse(pitrTarget))
           ? null
-          : { type: 'time' as const, value: new Date(pitrTarget).toISOString() }
+          : { type: 'time' as const, value: pitrTarget }
       : undefined
     if (recoveryTarget === null) {
       setError(
@@ -515,6 +523,35 @@ function DatabaseDetailContent({
                 {message}
               </p>
             ))}
+          {backupsResult.data?.schedule?.enabled && (
+            <div className="grid gap-2 text-sm">
+              <p>
+                Next daily backup ·{' '}
+                {new Date(
+                  backupsResult.data.schedule.nextRunAt,
+                ).toLocaleString()}
+              </p>
+              <p>
+                Snapshot expiration ·{' '}
+                {backupsResult.data.schedule.retentionDays
+                  ? backupsResult.data.schedule.retentionDays + ' days'
+                  : 'Off'}
+              </p>
+              {canManageAccess && (
+                <RetentionForm
+                  key={
+                    path +
+                    database.backupTargetId +
+                    backupsResult.data.schedule.retentionDays
+                  }
+                  path={path}
+                  name={database.name}
+                  days={backupsResult.data.schedule.retentionDays}
+                  saved={backupsResult.refetch}
+                />
+              )}
+            </div>
+          )}
           <ErrorNote error={restoreTargetsResult.error} />
           {!database.backupTargetId && (
             <p className="text-sm text-[var(--color-fg-muted)]">
@@ -642,6 +679,21 @@ function DatabaseDetailContent({
               onClick={() => void createBackup()}
             >
               {backupBusy ? 'Starting…' : 'Create backup'}
+            </Button>
+          )}
+          {canManageAccess && database.engine === 'postgres' && (
+            <Button
+              variant="secondary"
+              disabled={
+                backupBusy ||
+                active ||
+                !available ||
+                !database.backupTargetId ||
+                database.status !== 'running'
+              }
+              onClick={() => void createBackup(true)}
+            >
+              Create base backup
             </Button>
           )}
           {canManageAccess &&
@@ -1249,5 +1301,83 @@ function MetricsPanel({ path }: { path: string }) {
         )}
       </div>
     </Panel>
+  )
+}
+
+function RetentionForm({
+  path,
+  name,
+  days,
+  saved,
+}: {
+  path: string
+  name: string
+  days: number | null
+  saved: () => void
+}) {
+  const [value, setValue] = useState(String(days ?? ''))
+  const [confirmation, setConfirmation] = useState('')
+  const [error, setError] = useState<unknown>(null)
+  const [busy, setBusy] = useState(false)
+  async function save(event: FormEvent) {
+    event.preventDefault()
+    if (confirmation !== name || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await api(path + '/retention', {
+        method: 'PUT',
+        body: { confirmation, days: value ? Number(value) : null },
+      })
+      setConfirmation('')
+      saved()
+    } catch (err) {
+      setError(err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <details>
+      <summary className="cursor-pointer">Edit retention</summary>
+      <form onSubmit={save} className="mt-3 grid gap-3">
+        <p className="text-xs text-[var(--color-fg-muted)]">
+          After a successful scheduled backup, older scheduled snapshots are
+          permanently deleted. Fleet keeps at least seven verified snapshots,
+          manual backups and shared WAL. Leave days blank to disable expiration.
+        </p>
+        <label>
+          Retention days{' '}
+          <input
+            className="rounded border border-[var(--color-line)] bg-transparent p-2"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            type="number"
+            min={7}
+            max={3650}
+            placeholder="Off"
+          />
+        </label>
+        <label>
+          Type {name} to confirm{' '}
+          <input
+            className="rounded border border-[var(--color-line)] bg-transparent p-2"
+            autoComplete="off"
+            value={confirmation}
+            onChange={(e) => setConfirmation(e.target.value)}
+          />
+        </label>
+        <ErrorNote error={error} />
+        <button
+          type="submit"
+          disabled={
+            busy || confirmation !== name || value === String(days ?? '')
+          }
+          className="w-fit rounded border border-[var(--color-line)] px-3 py-2 disabled:opacity-40"
+        >
+          {busy ? 'Saving…' : 'Save retention'}
+        </button>
+      </form>
+    </details>
   )
 }

@@ -24,6 +24,7 @@ import type { AppContext } from '../api/context.js'
 import { ApiError } from '../api/errors.js'
 import {
   nodes,
+  databaseBackupSchedules,
   databaseBackupTargets,
   databaseBackups,
   databaseCredentials,
@@ -272,6 +273,7 @@ export async function createDatabaseBackup(
       engineVersion: database.version,
       kind,
       objectPrefix: `${target.prefix ? `${target.prefix}/` : ''}databases/${database.id}/${backupId}`,
+      scheduled: actor.actorKind === 'system',
       label: options.label ?? 'manual',
     })
     await recordAudit(tx, {
@@ -311,7 +313,15 @@ export async function listDatabaseBackups(
     .from(databaseBackups)
     .where(eq(databaseBackups.databaseId, database.id))
     .orderBy(asc(databaseBackups.createdAt))
-  return { backups, health: backupHealth(database, backups) }
+  const [schedule] = await ctx.db
+    .select()
+    .from(databaseBackupSchedules)
+    .where(eq(databaseBackupSchedules.databaseId, database.id))
+  return {
+    backups,
+    health: backupHealth(database, backups),
+    schedule: schedule ?? null,
+  }
 }
 
 export async function getDatabaseWalCoverage(

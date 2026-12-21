@@ -1,3 +1,4 @@
+import { expireSnapshots } from '../src/databases/retention.js'
 import test from 'node:test'
 import { and, eq, sql } from 'drizzle-orm'
 import { createContext, closeContext } from '../src/api/context.js'
@@ -54,6 +55,7 @@ import { sealSecret } from '../src/lib/crypto.js'
 import type { AppContext } from '../src/api/context.js'
 import {
   CreateBucketCommand,
+  PutObjectCommand,
   DeleteBucketCommand,
   DeleteObjectCommand,
   GetObjectCommand,
@@ -1351,6 +1353,71 @@ test(
           assert.equal(scheduledRedisBackup!.state, 'complete')
           assert.equal(scheduledRedisBackup!.kind, 'rdb')
           assert.ok(scheduledRedisBackup!.verifiedAt)
+          assert.equal(scheduledRedisBackup!.scheduled, true)
+          assert.equal(redisBackup!.scheduled, false)
+          const retentionUrl =
+            redisRestoreUrl.split('/backups/')[0] + '/retention'
+          const policy = await api.inject({
+            method: 'PUT',
+            url: retentionUrl,
+            headers: { authorization: `Bearer ${account.accessToken}` },
+            payload: { confirmation: 'tunnel', days: 7 },
+          })
+          assert.equal(policy.statusCode, 200, policy.body)
+          const oldKeys = []
+          for (let age = 1; age <= 8; age++) {
+            const oldId = randomUUID()
+            const objectPrefix = `e2e/databases/${id}/${oldId}`
+            const key = objectPrefix + '/data.enc'
+            const bytes = Buffer.from('retention-test')
+            await backupS3.send(
+              new PutObjectCommand({
+                Key: key,
+                Bucket: backupBucket,
+                Body: bytes,
+              }),
+            )
+            backupObjectKeys.push(key)
+            oldKeys.push(key)
+            const createdAt = new Date(Date.now() - age * 86400000 + 60000)
+            await workerContext.db.insert(databaseBackups).values({
+              ...scheduledRedisBackup!,
+              id: oldId,
+              operationId: null,
+              createdAt,
+              verifiedAt: createdAt,
+              objectPrefix,
+              manifest: [
+                {
+                  key,
+                  sizeBytes: bytes.length,
+                  checksumSha256: createHash('sha256')
+                    .update(bytes)
+                    .digest('hex'),
+                },
+              ],
+            })
+          }
+          await expireSnapshots(
+            workerContext,
+            id,
+            scheduledRedisBackup!.id,
+            AbortSignal.timeout(10000),
+          )
+          const remaining = await backupS3.send(
+            new ListObjectsV2Command({
+              Bucket: backupBucket,
+              Prefix: `e2e/databases/${id}/`,
+            }),
+          )
+          const kept = new Set(remaining.Contents?.map((o) => o.Key))
+          assert.ok(kept.has(redisBackup!.manifest[0]!.key))
+          assert.ok(kept.has(scheduledRedisBackup!.manifest[0]!.key))
+          assert.ok(!kept.has(oldKeys.pop()))
+          assert.ok(oldKeys.every((key) => kept.has(key)))
+          t.diagnostic(
+            'verified scheduled retention preserves manual and recent RDB objects',
+          )
           await restartedWorker.close()
           restartedWorker = undefined
           t.diagnostic('encrypted Redis RDB uploaded and verified in MinIO')

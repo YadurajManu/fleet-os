@@ -846,7 +846,7 @@ export const databaseOperationState = pgEnum('database_operation_state', [
   'queued', 'running', 'reconciling', 'succeeded', 'failed', 'cancelled',
 ])
 export const databaseBackupState = pgEnum('database_backup_state', [
-  'pending', 'running', 'complete', 'failed',
+  'pending', 'running', 'complete', 'failed', 'expired',
 ])
 export const databaseBackupKind = pgEnum('database_backup_kind', [
   'base', 'wal', 'rdb', 'logical',
@@ -987,6 +987,7 @@ export const databaseBackups = pgTable('database_backups', {
   engine: databaseEngine('engine').notNull(),
   engineVersion: text('engine_version').notNull(),
   kind: databaseBackupKind('kind').notNull(),
+  scheduled: boolean('scheduled').notNull().default(false),
   state: databaseBackupState('state').notNull().default('pending'),
   objectPrefix: text('object_prefix').notNull(),
   manifest: jsonb('manifest').$type<Array<{ key: string; sizeBytes: number; checksumSha256: string }>>().notNull().default([]),
@@ -1012,5 +1013,6 @@ export const databaseBackupSchedules = pgTable('database_backup_schedules', {
   databaseId: uuid('database_id').primaryKey().references(() => tenantDatabases.id, { onDelete: 'cascade' }),
   enabled: boolean('enabled').notNull().default(true),
   nextRunAt: timestamp('next_run_at', { withTimezone: true }).notNull(),
+  retentionDays: integer('retention_days'),
   lastQueuedAt: timestamp('last_queued_at', { withTimezone: true }),
 }, t => [index('database_backup_schedules_due_idx').on(t.enabled, t.nextRunAt)])

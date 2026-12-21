@@ -1,3 +1,4 @@
+import { retentionInput, setRetention } from '../databases/retention.js'
 import { databaseMetrics } from '../databases/metrics.js'
 import { DatabaseTunnel } from '../databases/tunnel.js'
 import { and, asc, desc, eq, gt } from 'drizzle-orm'
@@ -176,6 +177,18 @@ export async function databaseRoutes(app: FastifyInstance) {
         orgId: request.orgId!,
         userId: request.userId!,
       })
+    },
+  )
+  app.put(
+    base + '/:databaseId/retention',
+    { preHandler: requireFleetPermission('database.target') },
+    async (request) => {
+      return setRetention(
+        ctx,
+        parseRequest(detail, request.params),
+        parseRequest(retentionInput, request.body),
+        { orgId: request.orgId!, userId: request.userId! },
+      )
     },
   )
   app.put(

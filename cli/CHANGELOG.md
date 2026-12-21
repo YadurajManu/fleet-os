@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.0 — prepared, unpublished
+
+- Added live engine metrics, statement timing, backup alerts, scheduled snapshot retention and WAL coverage checks.
+- Added PostgreSQL base backup creation with `--base`, interactive database shells and confirmed plain SQL import.
+- Timestamp recovery requires a time zone and preserves sub-millisecond precision. Use a compatible 0.5.0 agent.
+
 ## 0.28.0 — prepared, unpublished
 
 - Added database lifecycle and access commands: `fleet databases`, `fleet db create|start|stop|restart|delete|restore-deleted`, `link|unlink`, `connect`, and `exec`.

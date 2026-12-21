@@ -118,6 +118,7 @@ export const KNOWN_FLAGS = new Set([
   'into',
   'in-place',
   'backup',
+  'base',
   'confirm',
   'engine',
   'mode',

@@ -1,3 +1,4 @@
+import { expireSnapshots } from './retention.js'
 import type { FastifyBaseLogger } from 'fastify'
 import { and, asc, eq, lte, ne, isNull, isNotNull, gt } from 'drizzle-orm'
 import { z } from 'zod'
@@ -355,6 +356,23 @@ export class DatabaseWorker {
             )
           },
         )
+        if (
+          !leaseLost &&
+          !abort.signal.aborted &&
+          operation.idempotencyKey.startsWith('scheduled:')
+        ) {
+          await expireSnapshots(
+            this.ctx,
+            database.id,
+            parsed.data.backupId,
+            AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]),
+          ).catch(() =>
+            this.logger?.warn(
+              { databaseId: database.id },
+              'Backup cleanup incomplete. Retrying after next scheduled backup.',
+            ),
+          )
+        }
         if (!leaseLost && !abort.signal.aborted)
           await finishDatabaseOperation(this.ctx, operation.id, token)
         return

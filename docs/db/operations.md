@@ -28,3 +28,16 @@ Import executes a trusted plain SQL file as the application role. It can change 
 Agent 0.5.0 advertises timestamp recovery and Redis RDB restore separately. Older agents need an upgrade before they can serve as targets for those operations. Redis recovery waits for the initial append-only file before restarting. Keep the previous binaries and checksums when updating the installer. Existing per-node and fleet upgrade policies continue to apply.
 
 Linked applications use private Docker DNS. Until cross-node connections are supported, the scheduler requires the node that hosts all linked databases. If no node is eligible, check pinning, node capacity and database placement. No data is moved automatically.
+
+## Scheduled snapshot retention
+
+```sh
+fleet db backup primary --base
+fleet db retention primary
+fleet db retention primary 30 --confirm primary
+fleet db retention primary off --confirm primary
+```
+
+Retention is off by default. An administrator can set a window of 7 to 3650 days in the dashboard or CLI. The policy resets when the backup target changes. Only newly created scheduled snapshots are eligible. Existing records, manual snapshots, logical dumps and shared WAL are excluded. WAL storage can therefore continue to grow.
+
+After a verified scheduled backup, the worker keeps at least seven verified snapshots in the current generation on the same target and PostgreSQL timeline. It skips expiration while a fleet restore is active. Each run processes up to four old snapshots. The worker records expiration before deleting the snapshot objects. If deletion is interrupted, the record shows cleanup pending and the worker retries after a later scheduled backup. Disabling expiration cannot recover an expired snapshot.
