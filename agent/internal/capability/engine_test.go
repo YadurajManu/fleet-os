@@ -17,7 +17,7 @@ func TestVerifiedDatabaseCapabilitiesAreAdvertised(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(r.DatabaseCapabilities, []string{"database.runtime.v1", "database.tcp.v1", "database.exec.v1", "database.redis-restore.v1", "database.postgres-time.v1"}) || !strings.Contains(string(body), "database_capabilities") {
+	if !reflect.DeepEqual(r.DatabaseCapabilities, []string{"database.runtime.v1", "database.tcp.v1", "database.exec.v1", "database.redis-restore.v1", "database.postgres-time.v1", "database.connector.v1", "database.migration.v1"}) || !strings.Contains(string(body), "database_capabilities") {
 		t.Fatal("verified runtime/exec/TCP capabilities missing or unimplemented capabilities advertised")
 	}
 }

@@ -1,3 +1,4 @@
+import { authorizeConnector } from './connector.js'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { and, eq } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
@@ -44,6 +45,50 @@ export function setupDatabaseConnectServer(
 
   app.server.on('upgrade', async (req, socket, head) => {
     const url = new URL(req.url || '', `http://${req.headers.host}`)
+    const link =
+      /^\/(?:api\/)?database-links\/([a-f\d-]{36})\/([a-f\d-]{36})\/(5432|6432|6379)$/.exec(
+        url.pathname,
+      )
+    if (link) {
+      const port = Number(link[3])
+      const token =
+        /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1] ??
+        ''
+      const check = () =>
+        authorizeConnector(ctx, link[1]!, link[2]!, port, token)
+      const target = await check().catch(() => null)
+      if (!target) return reject(socket, 403)
+      wss.handleUpgrade(req, socket, head, (client) => {
+        const abort = new AbortController()
+        try {
+          const stream = tunnel.open(
+            {
+              identity: databaseIdentity(target),
+              role: port === 6432 ? 'pooler' : 'database',
+              port,
+              timeoutMs: 3600000,
+            },
+            abort.signal,
+          )
+          bridge(
+            null,
+            ctx,
+            client,
+            stream,
+            null,
+            target.fleetId,
+            target.id,
+            abort,
+            false,
+            async () => Boolean(await check()),
+          )
+        } catch {
+          abort.abort()
+          client.close(1013, 'Database node disconnected')
+        }
+      })
+      return
+    }
     const match = route.exec(url.pathname)
     if (!match) return
     const [, fleetId, encodedProject, databaseId, action] = match
@@ -337,11 +382,12 @@ function bridge(
   ctx: AppContext,
   client: WebSocket,
   stream: DatabaseStream,
-  claims: { sub: string; typ: string; sid?: string; exp: number },
+  claims: null | { sub: string; typ: string; sid?: string; exp: number },
   fleetId: string,
   databaseId: string,
   abort: AbortController,
   exec = false,
+  recheck?: () => Promise<boolean>,
 ) {
   let closed = false
   let exitSent = false
@@ -354,9 +400,10 @@ function bridge(
     if (client.readyState === client.OPEN) client.close()
   }
   const authorizationTimer = setInterval(() => {
-    void sessionActive(ctx.redis, claims)
+    if (recheck && client.readyState === client.OPEN) client.ping()
+    void (recheck ? recheck() : sessionActive(ctx.redis, claims!))
       .then((active) => {
-        if (!active || Date.now() >= claims.exp * 1000) finish()
+        if (!active || (claims && Date.now() >= claims.exp * 1000)) finish()
       })
       .catch(finish)
   }, 5000)
@@ -369,7 +416,7 @@ function bridge(
           return callback(new Error('Database client disconnected.'))
         client.send(chunk, { binary: true }, callback)
       },
-    }),
+    }).on('error', finish),
   )
   if (exec) {
     stream.once('ready', () => client.send(JSON.stringify({ type: 'ready' })))
@@ -417,7 +464,7 @@ function bridge(
   client.once('close', finish)
   client.once('error', finish)
   app?.log.info(
-    { fleetId, databaseId, userId: claims.sub, sessionId: randomUUID() },
+    { fleetId, databaseId, userId: claims?.sub, sessionId: randomUUID() },
     exec ? 'database exec session started' : 'database connect session started',
   )
 }

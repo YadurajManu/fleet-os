@@ -2,3 +2,5 @@
 .build/*
 !.build/proxy/
 !.build/proxy/**
+!.build/connector/
+!.build/connector/**

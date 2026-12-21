@@ -1,0 +1,1 @@
+ALTER TABLE "database_links" ADD COLUMN "migration" jsonb;

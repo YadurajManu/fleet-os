@@ -67,7 +67,7 @@ export function filterNodes(
       continue
     }
 
-    if (service.linkedDatabaseNodeIds?.some(id => id !== node.id)) {
+    if (service.linkedDatabaseNodeIds?.some(id => id !== node.id) && !node.databaseCapabilities?.includes('database.connector.v1')) {
       reject(node, 'database_elsewhere', 'This node cannot reach all linked database networks. Place the service and its databases together.')
       continue
     }
@@ -283,7 +283,7 @@ export function rejectionCounts(rejected: Rejection[]): string {
 function summarise(service: ServiceSpec, nodes: NodeSnapshot[], rejected: Rejection[]): string {
   if (!nodes.length) return `No nodes in this fleet to place "${service.name}" on.`
   if (rejected.some(r => r.code === 'database_elsewhere')) {
-    return `No eligible node for "${service.name}". Linked databases require the same node as the service. Check capacity, pinning and link placement. (${rejectionCounts(rejected)})`
+    return `No eligible node for "${service.name}". Linked databases need local placement or an enabled private connector. Check capacity, pinning and link placement. (${rejectionCounts(rejected)})`
   }
   return `No eligible node for "${service.name}" among ${nodes.length}: ${rejectionCounts(rejected)}.`
 }

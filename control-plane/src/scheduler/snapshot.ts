@@ -1,3 +1,4 @@
+import { connectorEnabled } from '../databases/connector.js'
 import { and, asc, eq, gt, inArray } from 'drizzle-orm'
 import { nodes, services, deployments, buildJobs, taskReservations, tenantDatabases } from '../db/schema.js'
 import type { AppContext } from '../api/context.js'
@@ -87,7 +88,7 @@ export async function fleetSnapshot(
         committedCpu: committedCpu.get(n.id) ?? 0,
         committedDiskMb: diskReservations.get(n.id) ?? 0,
         freeDiskMb: n.buildCacheFreeBytes > 0 ? Math.max(0, n.buildCacheFreeBytes - n.buildDiskReserveBytes) / 1048576 : undefined,
-        databaseCapabilities: n.databaseCapabilities,
+        databaseCapabilities: connectorEnabled(ctx.config) ? n.databaseCapabilities : n.databaseCapabilities?.filter(c => c !== 'database.connector.v1'),
         uptimeSec: hb?.uptimeSec,
         outagesLast30Days: outages,
         status: n.status,

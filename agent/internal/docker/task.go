@@ -15,17 +15,18 @@ import (
 const taskLabel = "io.fleet.task"
 
 type TaskSpec struct {
-	ID           string            `json:"id"`
-	NodeID       string            `json:"node_id"`
-	Service      string            `json:"service"`
-	Image        string            `json:"image"`
-	Platform     string            `json:"platform"`
-	Command      []string          `json:"command"`
-	Env          map[string]string `json:"env"`
-	RegistryAuth string            `json:"registry_auth"`
-	MemoryBytes  int64             `json:"memory_bytes"`
-	CPUMillis    int64             `json:"cpu_millis"`
-	TimeoutMs    int64             `json:"timeout_ms"`
+	DatabaseNetwork string            `json:"database_network,omitempty"`
+	ID              string            `json:"id"`
+	NodeID          string            `json:"node_id"`
+	Service         string            `json:"service"`
+	Image           string            `json:"image"`
+	Platform        string            `json:"platform"`
+	Command         []string          `json:"command"`
+	Env             map[string]string `json:"env"`
+	RegistryAuth    string            `json:"registry_auth"`
+	MemoryBytes     int64             `json:"memory_bytes"`
+	CPUMillis       int64             `json:"cpu_millis"`
+	TimeoutMs       int64             `json:"timeout_ms"`
 }
 
 type TaskResult struct {
@@ -65,7 +66,14 @@ func (c *Client) RunTask(ctx context.Context, spec TaskSpec) (result TaskResult)
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(spec.TimeoutMs)*time.Millisecond)
 	defer cancel()
-	if err := c.EnsureNetwork(ctx); err != nil {
+	network := NetworkName
+	if spec.DatabaseNetwork != "" {
+		if !databaseNetworkName.MatchString(spec.DatabaseNetwork) {
+			result.Error = "invalid database network"
+			return
+		}
+		network = spec.DatabaseNetwork
+	} else if err := c.EnsureNetwork(ctx); err != nil {
 		result.Error = "task network: " + err.Error()
 		return
 	}
@@ -101,7 +109,7 @@ func (c *Client) RunTask(ctx context.Context, spec TaskSpec) (result TaskResult)
 		Labels      map[string]string
 		HostConfig  hostConfig
 		Healthcheck *healthcheck
-	}{spec.Image, spec.Command, []string{}, env, map[string]string{taskLabel: "true", LabelNode: spec.NodeID}, hostConfig{Memory: spec.MemoryBytes, NanoCPUs: spec.CPUMillis * 1000000, NetworkMode: NetworkName}, &healthcheck{Test: []string{"NONE"}}}
+	}{spec.Image, spec.Command, []string{}, env, map[string]string{taskLabel: "true", LabelNode: spec.NodeID}, hostConfig{Memory: spec.MemoryBytes, NanoCPUs: spec.CPUMillis * 1000000, NetworkMode: network}, &healthcheck{Test: []string{"NONE"}}}
 	var created createResponse
 	path := fmt.Sprintf("/%s/containers/create?name=%s", c.api(ctx), url.QueryEscape(name))
 	if spec.Platform != "" {

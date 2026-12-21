@@ -816,10 +816,10 @@ export const databasesCommand = {
         console.log('Redeploy the service to apply the database connection.')
       return
     }
-    if (action === 'unlink') {
+    if (action === 'unlink' || action === 'migrate') {
       if (!project || !nameOrId)
         throw new CliError(
-          'usage: fleet db unlink <database> <service> [--project PROJECT]',
+          'usage: fleet db unlink|migrate <database> <service> [--project PROJECT]',
           EXIT.usage,
         )
       const database = await findDatabase(fleet, nameOrId, flags)
@@ -834,6 +834,37 @@ export const databasesCommand = {
         throw new CliError(
           `Service "${project}" is not linked to ${database.name}.`,
         )
+      if (action === 'migrate') {
+        const tool = flags.tool
+        if (
+          typeof tool !== 'string' ||
+          !['prisma', 'drizzle', 'custom', 'off'].includes(tool) ||
+          (tool === 'custom' ? args[3] !== '--' || !args[4] : args.length !== 3)
+        )
+          throw new CliError(
+            'Use --tool prisma|drizzle|off or --tool custom -- COMMAND [ARGS...]',
+            EXIT.usage,
+          )
+        const { body } = await request(
+          'PUT',
+          `${base(fleet, database.project)}/${database.id}/links/${link.serviceId}/migration`,
+          {
+            body: {
+              tool,
+              ...(tool === 'custom' ? { command: args.slice(4) } : {}),
+              ...(flags.timeout !== undefined
+                ? { timeoutMs: Number(flags.timeout) * 1000 }
+                : {}),
+            },
+          },
+        )
+        console.log(
+          flags.json
+            ? JSON.stringify(body, null, 2)
+            : `Release migration for ${link.serviceName} on ${database.name}: ${tool}`,
+        )
+        return
+      }
       const { body } = await request<{
         serviceId: string
         restartRequired: boolean

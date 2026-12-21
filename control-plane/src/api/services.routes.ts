@@ -1,3 +1,4 @@
+import {runReleaseMigrations} from '../databases/migrations.js'
 import { planPlatforms } from '../build/platforms.js'
 import { IMAGE_INSPECTION_WARNING, inspectImage, pinnedImage } from '../build/manifests.js'
 import { isEngineImage } from '../manifest/databases.js'
@@ -881,6 +882,7 @@ export async function serviceRoutes(app: FastifyInstance) {
             if (current.outcome !== 'placed') throw new Error(current.summary)
             if (current.nodeId !== decision.nodeId) throw new Error('placement changed while building; retry the deployment against current capacity')
           }
+          await runReleaseMigrations(app.ctx,service,deploymentId,finalImage,orgId)
           await phases.set('scheduling')
           // Allocated per node, so the ingress proxy has somewhere to send
           // traffic. An internal service gets none on purpose: publishing a port

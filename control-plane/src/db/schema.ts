@@ -929,6 +929,7 @@ export const databaseLinks = pgTable('database_links', {
   databaseId: uuid('database_id').notNull().references(() => tenantDatabases.id, { onDelete: 'cascade' }),
   serviceId: uuid('service_id').notNull().references(() => services.id, { onDelete: 'cascade' }),
   role: text('role').$type<'app' | 'readonly'>().notNull().default('app'),
+  migration: jsonb('migration').$type<{ tool: 'prisma' | 'drizzle' | 'custom'; command: string[]; timeoutMs: number }>(),
   envKeys: jsonb('env_keys').$type<Record<string, string>>().notNull(),
   appliedGeneration: integer('applied_generation').notNull().default(0),
   restartRequired: boolean('restart_required').notNull().default(false),

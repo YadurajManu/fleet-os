@@ -344,6 +344,13 @@
       "when": 1797832176193,
       "tag": "0048_database_retention",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797883342911,
+      "tag": "0049_database_release_migrations",
+      "breakpoints": true
     }
   ]
 }

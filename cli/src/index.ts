@@ -84,6 +84,7 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
       ['databases create <project> <name>', 'Create a private Postgres or Redis database'],
       ['db list', 'Short form for listing databases'],
       ['db link <database> <service>', 'Inject a private database URL into a project service'],
+      ['db migrate <database> <service> --tool prisma|drizzle|custom|off', 'Configure a pre-deploy PostgreSQL migration. Pass custom arguments after --'],
       ['db unlink <database> <service>', 'Remove a database link from a project service'],
       ['db connect <database>', 'Forward a local TCP port to a running private database'],
       ['db exec <database>', 'Run a Redis command or Postgres SQL through the private tunnel'],

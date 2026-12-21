@@ -25,6 +25,7 @@ import {
 
 type ProjectService = { id: string; name: string }
 type DatabaseLink = {
+  migrationTool?: string | null
   serviceId: string
   serviceName: string
   role: 'app' | 'readonly'
@@ -370,6 +371,43 @@ function DatabaseDetailContent({
       setError(err)
     } finally {
       setDeleteBusy(false)
+    }
+  }
+  async function setMigration(link: DatabaseLink, tool: string) {
+    if (linkBusy) return
+    setError(null)
+    setLinkBusy(true)
+    try {
+      const input =
+        tool === 'custom'
+          ? window.prompt(
+              'Enter a JSON array of arguments. Keep secrets in service environment variables.',
+              '["npm","run","migrate"]',
+            )
+          : undefined
+      if (input === null) return
+      const command = input === undefined ? undefined : JSON.parse(input)
+      if (
+        tool !== 'off' &&
+        !window.confirm(
+          `Run ${tool} migrations as the database owner before each deployment of ${link.serviceName}? This requires a verified base backup and continuous WAL archiving. Schema changes persist if rollout fails.`,
+        )
+      )
+        return
+      await api(`${linksPath}/${link.serviceId}/migration`, {
+        method: 'PUT',
+        body: { tool, command },
+      })
+      setLinkNotice(
+        tool === 'off'
+          ? 'Release migrations disabled.'
+          : 'Migration saved for the next deployment.',
+      )
+      linksResult.refetch()
+    } catch (err) {
+      setError(err)
+    } finally {
+      setLinkBusy(false)
     }
   }
   async function removeLink(targetServiceId: string) {
@@ -875,6 +913,25 @@ function DatabaseDetailContent({
                         </p>
                       )}
                     </div>
+                    {database.engine === 'postgres' && link.role === 'app' && (
+                      <label className="grid gap-1 text-xs text-[var(--color-fg-muted)]">
+                        Before deployment
+                        <select
+                          className="rounded-md border border-[var(--color-line)] bg-transparent px-2 py-1"
+                          aria-label={`Release migration for ${link.serviceName}`}
+                          value={link.migrationTool ?? 'off'}
+                          disabled={!canManageAccess || linkBusy}
+                          onChange={(event) =>
+                            void setMigration(link, event.target.value)
+                          }
+                        >
+                          <option value="off">No migration</option>
+                          <option value="prisma">Prisma migrate deploy</option>
+                          <option value="drizzle">Drizzle migrate</option>
+                          <option value="custom">Custom command</option>
+                        </select>
+                      </label>
+                    )}
                     {canManageAccess && (
                       <Button
                         disabled={linkBusy}

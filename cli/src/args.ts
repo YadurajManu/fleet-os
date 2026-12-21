@@ -129,6 +129,7 @@ export const KNOWN_FLAGS = new Set([
   'nodes',
   'failures',
   'no-color',
+  'tool',
   'role',
   'endpoint',
   'bucket',

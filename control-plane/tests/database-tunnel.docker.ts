@@ -1,9 +1,14 @@
+import { runReleaseMigrations } from '../src/databases/migrations.js'
+import { connectorSpec } from '../src/databases/connector.js'
 import { expireSnapshots } from '../src/databases/retention.js'
 import test from 'node:test'
 import { and, eq, sql } from 'drizzle-orm'
 import { createContext, closeContext } from '../src/api/context.js'
 import { loadConfig } from '../src/config.js'
 import {
+  services,
+  deployments,
+  databaseLinks,
   orgs,
   fleets,
   nodes,
@@ -315,7 +320,10 @@ test(
             .update(token + '-db')
             .digest('hex'),
           arch: process.arch,
+          taskRun: true,
+          platform,
           databaseCapabilities: [
+            'database.migration.v1',
             'database.runtime.v1',
             'database.exec.v1',
             'database.redis-restore.v1',
@@ -655,6 +663,64 @@ test(
               '-c',
               query,
             ])
+          const [migrator] = await workerContext.db
+            .insert(services)
+            .values({
+              fleetId,
+              project: identity.project,
+              name: 'release-migration',
+              requestRamMb: 128,
+            })
+            .returning()
+          const headers = { authorization: `Bearer ${account.accessToken}` }
+          const linksUrl = backupUrl.replace('/backups', '/links')
+          const linked = await api.inject({
+            method: 'POST',
+            url: linksUrl,
+            headers,
+            payload: { serviceId: migrator!.id },
+          })
+          assert.ok(linked.statusCode < 300, linked.body)
+          const [service] = await workerContext.db
+            .select()
+            .from(services)
+            .where(eq(services.id, migrator!.id))
+          const configure = async (command: string[]) => {
+            const configured = await api!.inject({
+              method: 'PUT',
+              url: linksUrl + '/' + migrator!.id + '/migration',
+              headers,
+              payload: { tool: 'custom', command },
+            })
+            assert.equal(configured.statusCode, 200, configured.body)
+            const [release] = await workerContext.db
+              .insert(deployments)
+              .values({ serviceId: migrator!.id, nodeId })
+              .returning()
+            await runReleaseMigrations(
+              workerContext,
+              service!,
+              release!.id,
+              'postgres:16-alpine',
+              orgId,
+            )
+          }
+          await configure([
+            'sh',
+            '-ec',
+            'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE TABLE release_marker(id int)"',
+          ])
+          assert.equal(sourceSql('SELECT count(*) FROM release_marker'), '0')
+          await assert.rejects(
+            configure(['sh', '-c', 'exit 7']),
+            /Migration failed.*restore point name:fleet_/,
+          )
+          await workerContext.db
+            .delete(services)
+            .where(eq(services.id, migrator!.id))
+          t.diagnostic(
+            'release tasks ran on the PostgreSQL network with verified WAL checkpoints and failed closed on exit 7',
+          )
           sourceSql('CREATE TABLE before_cutoff(id int)')
           const cutoff = sourceSql(
             `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
@@ -1564,6 +1630,73 @@ test(
           )
         }
         const apiUrl = await api.listen({ port: 0, host: '127.0.0.1' })
+        const [remoteDb] = await workerContext.db
+          .select()
+          .from(tenantDatabases)
+          .where(eq(tenantDatabases.id, postgresId))
+        const [appService] = await workerContext.db
+          .insert(services)
+          .values({ fleetId, project: identity.project, name: 'test-remote' })
+          .returning()
+        await workerContext.db.insert(nodes).values({
+          id: serviceNodeId,
+          fleetId,
+          name: 'app-node',
+          cpuCores: 2,
+          ramMb: 4096,
+          diskMb: 100000,
+          agentTokenHash: createHash('sha256')
+            .update(token + '-app')
+            .digest('hex'),
+          arch: process.arch,
+        })
+        const [release] = await workerContext.db
+          .insert(deployments)
+          .values({
+            serviceId: appService!.id,
+            nodeId: serviceNodeId,
+            status: 'running',
+          })
+          .returning()
+        const [link] = await workerContext.db
+          .insert(databaseLinks)
+          .values({
+            databaseId: postgresId,
+            serviceId: appService!.id,
+            envKeys: {},
+          })
+          .returning()
+        Object.assign(workerContext.config, {
+          PUBLIC_API_URL: 'https://test.invalid',
+          REGISTRY_URL: 'registry.invalid',
+          DATABASE_CONNECTOR_DIGEST: 'sha256:' + 'a'.repeat(64),
+        })
+        const spec = connectorSpec(
+          workerContext.config,
+          release!.id,
+          serviceNodeId,
+          link!.id,
+          remoteDb!,
+        )!
+        const remote = new WebSocket(
+          apiUrl.replace(/^http:/, 'ws:') +
+            new URL(spec.url).pathname +
+            '/5432',
+          { headers: { Authorization: 'Bearer ' + spec.token } },
+        )
+        await once(remote, 'open')
+        remote.send(Buffer.from('0000000804d2162f', 'hex'))
+        assert.match((await once(remote, 'message'))[0].toString(), /^[NS]$/)
+        await workerContext.db
+          .delete(databaseLinks)
+          .where(eq(databaseLinks.id, link!.id))
+        await once(remote, 'close', { signal: AbortSignal.timeout(10000) })
+        t.diagnostic(
+          'cross-node deployment reached PostgreSQL and unlink closed its socket',
+        )
+        await workerContext.db
+          .delete(services)
+          .where(eq(services.id, appService!.id))
         const connectUrl = new URL(
           `/fleets/${fleetId}/projects/${identity.project}/databases/${id}/connect`,
           apiUrl,

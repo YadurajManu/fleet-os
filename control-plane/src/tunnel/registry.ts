@@ -47,6 +47,7 @@ export interface TunnelResponse {
 }
 
 export type TaskSpec = {
+  database_network?: string
   service: string
   image: string
   platform: string

@@ -104,6 +104,7 @@ services:
       PUBLIC_DASHBOARD_URL: ${PUBLIC_DASHBOARD_URL:-}
       # Agents pull by this address, so it must be what *they* can reach —
       # not "registry", which only resolves inside this compose network.
+      DATABASE_CONNECTOR_DIGEST: ${DATABASE_CONNECTOR_DIGEST:-}
       REGISTRY_URL: ${REGISTRY_URL:?set REGISTRY_URL to a host:port your agents can reach}
       # "username:password". The control plane signs in before pushing, and
       # hands the same credential to agents in their desired state so they can

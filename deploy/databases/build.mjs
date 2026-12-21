@@ -55,6 +55,7 @@ const images = [
     },
   })),
   { name: 'pgbouncer:1', file: 'PgBouncer.Dockerfile', args: { DEBIAN_IMAGE: lock.debian, PGBOUNCER_VERSION: lock.pgbouncer.version, PGBOUNCER_SHA256: lock.pgbouncer.sha256 } },
+  { name: 'connector:1', file: 'Connector.Dockerfile', args: {} },
   { name: 'redis:7', file: 'Redis.Dockerfile', args: { REDIS_IMAGE: lock.redis } },
   { name: 'registry-test:local', test: true, file: 'RegistryTest.Dockerfile', args: { REGISTRY_IMAGE: lock.registryTest, DIND_IMAGE: lock.dindTest } },
 ]
@@ -62,6 +63,13 @@ const requested = process.argv.slice(2)
 assert.ok(requested.every(name => images.some(image => image.name === name)), 'Choose a maintained image or registry-test:local')
 if (!requested.length || requested.some(name => name !== 'registry-test:local')) {
   for (const architecture of new Set(platforms.split(',').map(platform => platform.split('/')[1]))) {
+    if (!requested.length || requested.includes('connector:1')) {
+      const connector = join(output, 'connector', architecture)
+      await mkdir(connector, { recursive: true })
+      execFileSync('go', ['build', '-trimpath', '-ldflags=-s -w', '-o', join(connector, 'connector'), './cmd/database-connector'], {
+        cwd: join(dir, '../../agent'), env: { ...process.env, GOOS: 'linux', GOARCH: architecture, CGO_ENABLED: '0' }, stdio: 'inherit',
+      })
+    }
     const target = join(output, 'proxy', architecture)
     await mkdir(target, { recursive: true })
     execFileSync('go', ['build', '-trimpath', '-ldflags=-s -w', '-o', join(target, 'fleet-db-proxy'), './cmd/database-proxy'], {

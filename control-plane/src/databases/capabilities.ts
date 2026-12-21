@@ -9,6 +9,8 @@ export const DATABASE_CAPABILITIES = [
   'database.redis-restore.v1',
   'database.postgres-time.v1',
   'database.metrics.v1',
+  'database.connector.v1',
+  'database.migration.v1',
 ] as const
 
 export const databaseCapabilities = z

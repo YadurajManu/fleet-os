@@ -1,3 +1,4 @@
+import {runReleaseMigrations} from '../databases/migrations.js'
 import { requireBuildSecrets } from '../secrets/store.js'
 import { IMAGE_INSPECTION_WARNING, inspectImage, pinnedImage } from '../build/manifests.js'
 import { isEngineImage } from '../manifest/databases.js'
@@ -104,6 +105,7 @@ export async function deployFromPush(
       if (current.outcome !== 'placed') throw new Error(current.summary)
       if (current.nodeId !== decision.nodeId) throw new Error('placement changed while building; retry the deployment against current capacity')
     }
+    await runReleaseMigrations(ctx,service,deploymentId,image,fleet.orgId)
     await phases.set('scheduling')
     const hostPort = await allocateHostPort(ctx, decision.nodeId)
 

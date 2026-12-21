@@ -5,7 +5,14 @@ import { and, asc, desc, eq, gt } from 'drizzle-orm'
 import { once } from 'node:events'
 import { z } from 'zod'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
-import { tenantDatabases, databaseOperations, services } from '../db/schema.js'
+import { migrationInput } from '../databases/migrations.js'
+import { recordAudit } from '../lib/audit.js'
+import {
+  databaseLinks,
+  tenantDatabases,
+  databaseOperations,
+  services,
+} from '../db/schema.js'
 import { requireFleetPermission } from './guards.js'
 import { ApiError } from './errors.js'
 import {
@@ -387,6 +394,51 @@ export async function databaseRoutes(app: FastifyInstance) {
       return linkDatabase(ctx, fleetId, project, databaseId, body, {
         orgId: request.orgId!,
         userId: request.userId!,
+      })
+    },
+  )
+  app.put(
+    base + '/:databaseId/links/:serviceId/migration',
+    { preHandler: requireFleetPermission('database.access') },
+    async (request) => {
+      const { fleetId, project, databaseId } = parseRequest(
+        detail,
+        request.params,
+      )
+      const { serviceId } = parseRequest(
+        z.object({ serviceId: z.string().uuid() }),
+        request.params,
+      )
+      const migration = parseRequest(migrationInput, request.body)
+      const database = await loadDatabase(ctx, fleetId, project, databaseId)
+      if (database.engine !== 'postgres')
+        throw ApiError.badRequest(
+          'invalid_engine',
+          'Release migrations require PostgreSQL.',
+        )
+      return ctx.db.transaction(async (tx) => {
+        const [link] = await tx
+          .update(databaseLinks)
+          .set({ migration })
+          .where(
+            and(
+              eq(databaseLinks.databaseId, databaseId),
+              eq(databaseLinks.serviceId, serviceId),
+              eq(databaseLinks.role, 'app'),
+            ),
+          )
+          .returning({ id: databaseLinks.id })
+        if (!link) throw ApiError.notFound('PostgreSQL app link')
+        const tool = migration?.tool ?? 'off'
+        await recordAudit(tx, {
+          orgId: request.orgId!,
+          actorUserId: request.userId!,
+          action: 'database.migration.configured',
+          targetType: 'database',
+          targetId: databaseId,
+          metadata: { serviceId, tool },
+        })
+        return { serviceId, tool }
       })
     },
   )

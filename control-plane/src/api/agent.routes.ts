@@ -18,6 +18,7 @@ import { buildEnv } from '../secrets/store.js'
 import { invalidateRoutesForService } from '../ingress/routes.js'
 import { recordCanaryHealthy, evaluateCanaryHealth } from '../heartbeat/watchdog.js'
 import { databaseCapabilities } from '../databases/capabilities.js'
+import { connectorSpec } from '../databases/connector.js'
 import { projectDatabaseNetwork } from '../databases/engines.js'
 
 /** The capability report an agent sends at registration (tech doc §7). */
@@ -767,15 +768,16 @@ export async function agentRoutes(app: FastifyInstance) {
 
     const linked = rows.length
       ? await db
-          .select({ serviceId: databaseLinks.serviceId, project: tenantDatabases.project })
+          .select({ serviceId: databaseLinks.serviceId, linkId: databaseLinks.id, database: tenantDatabases })
           .from(databaseLinks)
           .innerJoin(tenantDatabases, eq(tenantDatabases.id, databaseLinks.databaseId))
-          .where(and(eq(tenantDatabases.fleetId, fleetId), eq(tenantDatabases.nodeId, nodeId), inArray(databaseLinks.serviceId, rows.map((row) => row.serviceId))))
+          .where(and(eq(tenantDatabases.fleetId, fleetId), inArray(databaseLinks.serviceId, rows.map((row) => row.serviceId))))
       : []
     const databaseNetworks = new Map<string, string[]>()
     for (const link of linked) {
+      if (link.database.nodeId !== nodeId) continue
       const networks = databaseNetworks.get(link.serviceId) ?? []
-      const network = projectDatabaseNetwork(fleetId, link.project)
+      const network = projectDatabaseNetwork(fleetId, link.database.project)
       if (!networks.includes(network)) networks.push(network)
       databaseNetworks.set(link.serviceId, networks)
     }
@@ -801,7 +803,12 @@ export async function agentRoutes(app: FastifyInstance) {
             'desired state omits secrets that are not set'
           )
         }
-        return { row: r, env, databaseNetworks: databaseNetworks.get(r.serviceId) ?? [] }
+        const connectors = linked.flatMap(link => {
+          if (link.serviceId !== r.serviceId || link.database.nodeId === nodeId) return []
+          const spec = connectorSpec(app.ctx.config, r.deploymentId, nodeId, link.linkId, link.database)
+          return spec ? [spec] : []
+        })
+        return { row: r, env, connectors, databaseNetworks: [...new Set([...(databaseNetworks.get(r.serviceId) ?? []), ...connectors.map(c => c.network)])] }
       })
     )
 
@@ -833,7 +840,8 @@ export async function agentRoutes(app: FastifyInstance) {
       // credentials, and the node cannot pull without them. Sent on the same
       // terms as a secret: over TLS, to a caller that proved it is this node.
       registry_auth: registryAuth(app.ctx.config),
-      services: withEnv.map(({ row: r, env, databaseNetworks }) => ({
+      services: withEnv.map(({ row: r, env, databaseNetworks, connectors }) => ({
+        database_connectors: connectors,
         service_id: r.serviceId,
         name: r.service,
         deployment_id: r.deploymentId,

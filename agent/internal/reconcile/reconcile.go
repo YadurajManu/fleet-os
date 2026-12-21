@@ -253,7 +253,12 @@ func (e *Engine) Reconcile(ctx context.Context, desired *client.DesiredState) (a
 	wanted := make(map[string]struct{}, len(desired.Services))
 	removed := make(map[string]struct{}, len(running))
 
+	links := map[string]bool{}
+services:
 	for _, svc := range desired.Services {
+		for _, link := range svc.DatabaseConnectors {
+			links[docker.ConnectorName(svc.DeploymentID, link.ID)] = true
+		}
 		wanted[svc.DeploymentID] = struct{}{}
 
 		if svc.Image == "" {
@@ -262,6 +267,13 @@ func (e *Engine) Reconcile(ctx context.Context, desired *client.DesiredState) (a
 			continue
 		}
 
+		for _, link := range svc.DatabaseConnectors {
+			if err := e.Docker.EnsureConnector(ctx, link, svc.DeploymentID, e.NodeID, desired.RegistryAuth); err != nil {
+				e.stageError(svc, "database connector unavailable", desired.RegistryAuth)
+				actions = append(actions, Action{svc.Name, "failed", "database connector unavailable"})
+				continue services
+			}
+		}
 		existing, present := byDeployment[svc.DeploymentID]
 		// A container from before the fleet network existed is running the
 		// right image under the right deployment, so every other check passes —
@@ -345,6 +357,11 @@ func (e *Engine) Reconcile(ctx context.Context, desired *client.DesiredState) (a
 
 	// Only now: a pass that returned early never proved anything about what
 	// this node should be running.
+	if e.settled && e.NodeID != "" {
+		if err := e.Docker.PruneConnectors(ctx, e.NodeID, links); err != nil {
+			e.Log.Warn("could not clean up database connectors", "error", err)
+		}
+	}
 	e.settled = true
 
 	return actions, nil

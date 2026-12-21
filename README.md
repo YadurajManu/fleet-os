@@ -132,6 +132,7 @@ The source is organized by running component: [`control-plane/`](control-plane/)
 | --- | --- |
 | [Self-hosting](docs/self-hosting.md) | Control-plane installation and networking |
 | [Delegated builds](docs/agent-delegated-builds.md) | Builder setup, source/registry credentials, limits, compatibility |
+| [Database links and release migrations](docs/database-links.md) | Remote placement and PostgreSQL recovery |
 | [fleet.yaml reference](docs/fleet-yaml-spec.md) | Service and database declarations |
 | [Architecture](docs/ARCHITECTURE.md) | Components, deployment lifecycle, trust boundaries |
 | [CLI](cli/README.md) | Commands and operational workflows |

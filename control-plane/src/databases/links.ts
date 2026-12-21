@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { AppContext } from '../api/context.js'
 import { ApiError } from '../api/errors.js'
@@ -125,6 +125,7 @@ export async function listDatabaseLinks(
     .select({
       serviceId: services.id,
       serviceName: services.name,
+      migrationTool: sql<string | null>`${databaseLinks.migration} ->> 'tool'`,
       role: databaseLinks.role,
       envKeys: databaseLinks.envKeys,
       appliedGeneration: databaseLinks.appliedGeneration,

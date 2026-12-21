@@ -48,6 +48,7 @@ const schema = z.object({
   RESEND_API_KEY: z.string().optional(),
   /** Envelope sender. Must be on a domain verified in Resend, or every send 403s. */
   MAIL_FROM: z.string().optional(),
+  DATABASE_CONNECTOR_DIGEST: z.string().regex(/^sha256:[a-f0-9]{64}$/).or(z.literal('')).optional(),
   REGISTRY_URL: z.string().optional(),
   /** Optional read-only registry data mount for company Operations measurements. */
   OPS_REGISTRY_STORAGE_PATH: z.string().default(''),
