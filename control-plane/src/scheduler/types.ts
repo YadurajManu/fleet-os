@@ -43,6 +43,7 @@ export type ServiceSpec = {
   name: string
   workloadClass?: 'stateless' | 'stateful'
   preferredNodeIds?: string[]
+  linkedDatabaseNodeIds?: string[]
   placementPolicy: PlacementPolicy
   pinnedNodeId?: string | null
   requestRamMb: number
@@ -87,6 +88,7 @@ export type RejectionCode =
   | 'anti_affinity'
   | 'affinity_absent'
   | 'not_pinned_node'
+  | 'database_elsewhere'
   | 'volume_elsewhere'
 
 export type Rejection = {

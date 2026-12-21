@@ -212,6 +212,19 @@ test('database detail restores a verified base backup into the selected database
     else if (path.includes('/databases?project='))
       body = { databases: [source, target], nextCursor: null }
     else if (path.endsWith('/links')) body = { links: [], services: [] }
+    else if (path.endsWith('/metrics'))
+      body = {
+        sampledAt: new Date().toISOString(),
+        metrics: { connections: { active: 1, idle: 2, max: 100 }, blocked: 1 },
+        alerts: ['Waiting for locks'],
+      }
+    else if (path.endsWith('/base-id/wal-coverage'))
+      body = {
+        baseCovered: true,
+        lastContiguousSegment: '00000001000000000000000A',
+        firstMissingSegment: null,
+        scanLimitReached: true,
+      }
     else if (path.endsWith('/backups'))
       body = {
         backups: [
@@ -252,6 +265,13 @@ test('database detail restores a verified base backup into the selected database
         </MemoryRouter>,
       ),
     )
+    assert.match(host.textContent ?? '', /Waiting for locks/)
+    const check = [...host.querySelectorAll('button')].find((item) =>
+      item.textContent?.includes('Check WAL coverage'),
+    )!
+    await act(async () => check.click())
+    assert.match(host.textContent ?? '', /Required base segments present/)
+    assert.match(host.textContent ?? '', /Scan limit reached/)
     const select = host.querySelector<HTMLSelectElement>(
       '[aria-label="Restore target database"]',
     )!

@@ -59,21 +59,56 @@ test('database backup creates an idempotent operation and lists its manifest', a
           ],
           nextCursor: null,
         }
-      : method === 'POST'
-        ? { backupId: 'backup-id', operationId: 'operation-id' }
-        : {
-            backups: [
-              {
-                id: 'backup-id',
-                kind: 'logical',
-                state: 'complete',
-                sizeBytes: 2048,
-                errorCode: null,
-                createdAt: '2026-11-17T00:00:00Z',
-                verifiedAt: '2026-11-17T00:01:00Z',
-              },
-            ],
+      : path.endsWith('/metrics')
+        ? {
+            sampledAt: '2026-12-20',
+            alerts: [],
+            metrics: {
+              slow: [
+                {
+                  queryid: '1411',
+                  mean_exec_time: 20,
+                  total_exec_time: 40,
+                  calls: 2,
+                },
+              ],
+            },
           }
+        : path.endsWith('/base-id/wal-coverage')
+          ? {
+              baseCovered: true,
+              scanLimitReached: false,
+              lastContiguousSegment: 'end',
+              firstMissingSegment: 'next',
+            }
+          : method === 'POST'
+            ? { backupId: 'backup-id', operationId: 'operation-id' }
+            : {
+                health: {
+                  kind: 'base',
+                  lastBackupAt: '2026-11-17T00:00:00Z',
+                  alerts: [],
+                },
+                backups: [
+                  {
+                    id: 'base-id',
+                    kind: 'base',
+                    state: 'complete',
+                    sizeBytes: 200,
+                    verifiedAt: '2026-11-17T00:00:00Z',
+                    createdAt: '2026-11-17T00:00:00Z',
+                  },
+                  {
+                    id: 'backup-id',
+                    kind: 'logical',
+                    state: 'complete',
+                    sizeBytes: 2048,
+                    errorCode: null,
+                    createdAt: '2026-11-17T00:00:00Z',
+                    verifiedAt: '2026-11-17T00:01:00Z',
+                  },
+                ],
+              }
     return new Response(JSON.stringify(body), {
       headers: { 'content-type': 'application/json' },
     })
@@ -104,6 +139,28 @@ test('database backup creates an idempotent operation and lists its manifest', a
       ),
     )
     assert.match(output.join('\n'), /verified/)
+    for (const action of [
+      'wal-coverage',
+      'backup-health',
+      'slow',
+      'alerts',
+      'metrics',
+    ]) {
+      await databasesCommand.run([action, 'primary', 'base-i'], {
+        fleet: 'fleet-id',
+        project: 'production',
+      })
+    }
+    assert.match(output.join('\n'), /Required base segments present/)
+    assert.match(output.join('\n'), /1411/)
+    assert.match(output.join('\n'), /Last verified base backup/)
+    await assert.rejects(
+      databasesCommand.run(['import', 'primary', 'file.sql'], {
+        fleet: 'fleet-id',
+        confirm: 'other',
+      }),
+      /--confirm/,
+    )
   } finally {
     globalThis.fetch = originalFetch
     console.log = originalLog

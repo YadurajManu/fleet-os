@@ -129,6 +129,8 @@ export function toServiceSpec(
     allowEmulation: row.allowEmulation,
     affinity: row.affinity,
     preferredNodeIds,
+    // Database links currently inject project-local Docker DNS names.
+    linkedDatabaseNodeIds: row.preferredNodeIds ?? [],
     antiAffinity: row.antiAffinity,
     persistentVolume: row.persistentVolume,
     volumeNodeId: volumeNodeId ?? null,

@@ -148,3 +148,18 @@ func TestDatabaseRestoreRejectsUnsafeTargetsBeforeStoppingDatabase(t *testing.T)
 		t.Fatal("valid point-in-time restore plan rejected", err)
 	}
 }
+
+func TestRedisRestoreWaitsForInitialAOF(t *testing.T) {
+	const ready = "aof_enabled:1\r\naof_rewrite_in_progress:0\r\naof_rewrite_scheduled:0\r\naof_last_bgrewrite_status:ok\r\naof_last_write_status:ok\r\naof_base_size:123\r\n"
+	if !redisAOFReady(ready) {
+		t.Fatal("completed AOF was not recognized")
+	}
+	for _, extra := range []string{"aof_rewrite_in_progress:1", "aof_rewrite_scheduled:1", "aof_base_size:0", "aof_last_write_status:err", "aof_last_bgrewrite_status:err"} {
+		if redisAOFReady(ready + extra) {
+			t.Fatalf("accepted unsafe state %s", extra)
+		}
+	}
+	if redisAOFReady("NOAUTH") {
+		t.Fatal("accepted missing persistence information")
+	}
+}

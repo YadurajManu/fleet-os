@@ -1,3 +1,5 @@
+import { databaseMetrics } from '../databases/metrics.js'
+import { DatabaseTunnel } from '../databases/tunnel.js'
 import { and, asc, desc, eq, gt } from 'drizzle-orm'
 import { once } from 'node:events'
 import { z } from 'zod'
@@ -81,6 +83,8 @@ const placement = z
 
 export async function databaseRoutes(app: FastifyInstance) {
   const ctx = app.ctx
+  const metricsTunnel = new DatabaseTunnel(ctx.tunnels)
+  app.addHook('onClose', async () => metricsTunnel.close())
   app.get(
     '/fleets/:fleetId/databases',
     { preHandler: requireFleetPermission('database.read') },
@@ -204,13 +208,7 @@ export async function databaseRoutes(app: FastifyInstance) {
         detail,
         request.params,
       )
-      return {
-        backups: await listDatabaseBackups(ctx, {
-          fleetId,
-          project,
-          databaseId,
-        }),
-      }
+      return listDatabaseBackups(ctx, { fleetId, project, databaseId })
     },
   )
   app.get(
@@ -440,6 +438,19 @@ export async function databaseRoutes(app: FastifyInstance) {
         { orgId: request.orgId!, userId: request.userId! },
       )
       return reply.code(202).send(result)
+    },
+  )
+  app.get(
+    base + '/:databaseId/metrics',
+    { preHandler: requireFleetPermission('database.read') },
+    async (request, reply) => {
+      const { fleetId, project, databaseId } = parseRequest(
+        detail,
+        request.params,
+      )
+      const database = await loadDatabase(ctx, fleetId, project, databaseId)
+      reply.header('Cache-Control', 'no-store')
+      return databaseMetrics(ctx, metricsTunnel, database)
     },
   )
   app.get(

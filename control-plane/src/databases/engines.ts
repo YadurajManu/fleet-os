@@ -437,6 +437,8 @@ export const postgresEngine: DatabaseEnginePlugin = {
       if (!z.iso.datetime({ offset: true }).safeParse(target.to.value).success)
         fail('Use an ISO timestamp within the backup recovery window.')
       recovery.recovery_target_time = target.to.value
+        .replace('T', ' ')
+        .replace(/Z$/, '+00:00')
     } else if (target.to?.type === 'name') {
       if (!/^[A-Za-z0-9_-]{1,63}$/.test(target.to.value))
         fail('Use a valid named restore point.')

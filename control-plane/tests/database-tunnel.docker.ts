@@ -313,7 +313,12 @@ test(
             .update(token + '-db')
             .digest('hex'),
           arch: process.arch,
-          databaseCapabilities: ['database.runtime.v1', 'database.exec.v1'],
+          databaseCapabilities: [
+            'database.runtime.v1',
+            'database.exec.v1',
+            'database.redis-restore.v1',
+            'database.postgres-time.v1',
+          ],
         })
         await workerContext.db.insert(tenantDatabases).values({
           id,
@@ -521,6 +526,14 @@ test(
             '-c',
             "CREATE TABLE restore_marker (value text NOT NULL); INSERT INTO restore_marker VALUES ('restored-from-verified-backup');",
           ])
+          const sample = await api.inject({
+            method: 'GET',
+            url: `${targets.replace('/backup-targets', '')}/databases/${postgresId}/metrics`,
+            headers: { authorization: `Bearer ${account.accessToken}` },
+          })
+          assert.equal(sample.statusCode, 200, sample.body)
+          assert.ok(sample.json().metrics.size_bytes > 0)
+          assert.ok(Array.isArray(sample.json().metrics.slow))
           const backupUrl = `${targets.replace('/backup-targets', '')}/databases/${postgresId}/backups`
           const queued = await api.inject({
             method: 'POST',
@@ -623,6 +636,27 @@ test(
             continuationToken = objects.NextContinuationToken
           } while (continuationToken)
           assert.ok(backupObjectKeys.some((key) => key.startsWith(walPrefix)))
+          const sourceSql = (query: string) =>
+            docker([
+              'exec',
+              '-e',
+              `PGPASSWORD=${postgresCredentials.owner.password}`,
+              `fleet-db-${postgresId}-database`,
+              'psql',
+              '-XAt',
+              '-v',
+              'ON_ERROR_STOP=1',
+              '-U',
+              postgresCredentials.owner.username,
+              '-d',
+              'tunnel_postgres',
+              '-c',
+              query,
+            ])
+          sourceSql('CREATE TABLE before_cutoff(id int)')
+          const cutoff = sourceSql(
+            `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+          )
           const previousWal = docker([
             'exec',
             '-e',
@@ -1036,7 +1070,10 @@ test(
               authorization: `Bearer ${account.accessToken}`,
               'idempotency-key': randomUUID(),
             },
-            payload: { targetDatabaseId: restoreTargetId },
+            payload: {
+              targetDatabaseId: restoreTargetId,
+              recoveryTarget: { type: 'time', value: cutoff },
+            },
           })
           assert.equal(
             baseIntoNewTarget.statusCode,
@@ -1070,9 +1107,9 @@ test(
               '-d',
               'tunnel_restore_target',
               '-c',
-              'SELECT value FROM restore_marker',
+              "SELECT value, to_regclass('before_cutoff') IS NOT NULL, to_regclass('pitr_marker') IS NULL FROM restore_marker",
             ]),
-            'restored-from-verified-backup',
+            'restored-from-verified-backup|t|t',
           )
           t.diagnostic(
             'verified WAL-G base restore into a separate PostgreSQL database with target credentials',

@@ -459,7 +459,11 @@ func (c *Client) RestoreDatabaseVolume(ctx context.Context, operation DatabaseOp
 	} else {
 		settings := "restore_command = 'wal-g wal-fetch %f %p'\nrecovery_target_action = 'promote'\n"
 		if restore.TargetTime != "" {
-			settings += "recovery_target_time = '" + restore.TargetTime + "'\n"
+			target, err := time.Parse(time.RFC3339Nano, restore.TargetTime)
+			if err != nil {
+				return err
+			}
+			settings += "recovery_target_time = '" + target.UTC().Format("2006-01-02 15:04:05.000000-07:00") + "'\n"
 		}
 		if restore.TargetName != "" {
 			settings += "recovery_target_name = '" + restore.TargetName + "'\n"

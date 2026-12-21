@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -287,6 +289,9 @@ func (r *DatabaseRuntime) Apply(ctx context.Context, operation DatabaseOperation
 			if operation.Action == "restore" {
 				for _, command := range operation.Restore.PostCommands {
 					code, err := r.Docker.ExecDatabase(ctx, identity, "database", command, nil, io.Discard, io.Discard, false, time.Minute, nil)
+					if err == nil && code == 0 && operation.Restore.Kind == "redis-rdb" {
+						err = r.waitForRedisAOF(ctx, identity, command.Env)
+					}
 					if err != nil || code != 0 {
 						if r.rollbackAndResume(ctx, operation, receipt) == nil {
 							return nil, databaseFailure("restore finalization failed; previous data was restored")
@@ -409,4 +414,34 @@ func (r *DatabaseRuntime) CheckIdentity(identity DatabaseIdentity) error {
 		return databaseFailure("session receipt or generation")
 	}
 	return nil
+}
+
+// Redis refuses shutdown while the initial append-only file is being written.
+// Wait before switching the recovered instance back to its durable startup plan.
+func (r *DatabaseRuntime) waitForRedisAOF(ctx context.Context, identity DatabaseIdentity, env map[string]string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	cmd := DatabaseCommand{Command: []string{"redis-cli", "--user", "fleet_owner", "--raw", "INFO", "persistence"}, Env: env}
+	for {
+		var result bytes.Buffer
+		code, err := r.Docker.ExecDatabase(ctx, identity, "database", cmd, nil, &result, io.Discard, false, 5*time.Second, nil)
+		if err == nil && code == 0 && redisAOFReady(result.String()) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return databaseFailure("Redis initial AOF not ready")
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func redisAOFReady(info string) bool {
+	fields := map[string]string{}
+	for _, line := range strings.Fields(info) {
+		if key, value, ok := strings.Cut(line, ":"); ok {
+			fields[key] = value
+		}
+	}
+	return fields["aof_enabled"] == "1" && fields["aof_rewrite_in_progress"] == "0" && fields["aof_rewrite_scheduled"] == "0" && fields["aof_last_bgrewrite_status"] == "ok" && fields["aof_last_write_status"] == "ok" && fields["aof_base_size"] != "0" && fields["aof_base_size"] != ""
 }

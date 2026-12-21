@@ -111,6 +111,18 @@ test('soft database affinity affects rank without weakening existing hard affini
     preferredNodeIds: ['database-node'],
   }
   const nodes = [node('other'), node('database-node')]
+  const linked = { ...spec, linkedDatabaseNodeIds: ['database-node'] }
+  assert.equal(place(linked, nodes).outcome, 'placed')
+  const unavailable = place(linked, [node('other')])
+  assert.equal(unavailable.outcome, 'no_eligible_node')
+  assert.equal(unavailable.rejected[0]?.code, 'database_elsewhere')
+  assert.equal(
+    place(
+      { ...linked, linkedDatabaseNodeIds: ['database-node', 'other'] },
+      nodes,
+    ).outcome,
+    'no_eligible_node',
+  )
   const preferred = place(spec, nodes)
   assert.equal(preferred.outcome, 'placed')
   if (preferred.outcome === 'placed')

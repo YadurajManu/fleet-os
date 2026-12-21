@@ -1,3 +1,4 @@
+import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { unlink } from 'node:fs/promises'
@@ -101,6 +102,65 @@ export const databasesCommand = {
     const fleet = await requireFleet(
       typeof flags.fleet === 'string' ? flags.fleet : undefined,
     )
+    if (action === 'metrics' || action === 'slow' || action === 'alerts') {
+      if (!project) throw new CliError('Choose a database.', EXIT.usage)
+      const db = await findDatabase(fleet, project, flags)
+      if (action === 'slow' && db.engine !== 'postgres')
+        throw new CliError('Slow statement summaries require PostgreSQL.')
+      const path = base(fleet, db.project) + '/' + db.id
+      const { body } = await request<{
+        sampledAt: string
+        metrics: Record<string, unknown>
+        alerts: string[]
+      }>('GET', path + '/metrics')
+      if (action === 'alerts') {
+        const backups = await request<{ health: { alerts: string[] } }>(
+          'GET',
+          path + '/backups',
+        )
+        const alerts = [...body.alerts, ...backups.body.health.alerts]
+        if (alerts.length) process.exitCode = 1
+        return console.log(
+          flags.json
+            ? JSON.stringify(alerts, null, 2)
+            : alerts.join('\n') || 'No current alerts.',
+        )
+      }
+      if (action === 'slow') {
+        const slow = body.metrics.slow as Array<{
+          queryid: string
+          calls: number
+          mean_exec_time: number
+          total_exec_time: number
+        }>
+        if (flags.json) return console.log(JSON.stringify(slow, null, 2))
+        if (!slow?.length)
+          return console.log('No statement statistics recorded.')
+        return console.log(
+          table(
+            ['query ID', 'calls', 'mean ms', 'total ms'],
+            slow.map((q) => [
+              q.queryid,
+              String(q.calls),
+              q.mean_exec_time.toFixed(2),
+              q.total_exec_time.toFixed(2),
+            ]),
+          ),
+        )
+      }
+      if (flags.json) return console.log(JSON.stringify(body, null, 2))
+      console.log('Sampled ' + body.sampledAt)
+      console.log(
+        table(
+          ['metric', 'value'],
+          Object.entries(body.metrics)
+            .filter(([, v]) => !Array.isArray(v))
+            .map(([k, v]) => [k, JSON.stringify(v)]),
+        ),
+      )
+      for (const alert of body.alerts) console.error(alert)
+      return
+    }
     if (action === 'list') {
       const query = new URLSearchParams({ limit: '100' })
       if (typeof flags.project === 'string') query.set('project', flags.project)
@@ -269,7 +329,9 @@ export const databasesCommand = {
         EXIT.usage,
       )
     }
-    if (action === 'backup' || action === 'backups') {
+    if (
+      ['backup', 'backups', 'wal-coverage', 'backup-health'].includes(action!)
+    ) {
       if (action === 'backup' && project === 'download') {
         const [databaseName, backupId, outputPath] = args.slice(2)
         if (!databaseName || !backupId || !outputPath)
@@ -327,6 +389,71 @@ export const databasesCommand = {
         )
       const database = await findDatabase(fleet, project, flags)
       const path = `${base(fleet, database.project)}/${database.id}/backups`
+      if (action === 'wal-coverage') {
+        if (!nameOrId || database.engine !== 'postgres')
+          throw new CliError(
+            'usage: fleet db wal-coverage <postgres> <base-backup-id>',
+            EXIT.usage,
+          )
+        const { body } = await request<{ backups: DatabaseBackup[] }>(
+          'GET',
+          path,
+        )
+        const matches = body.backups.filter(
+          (b) => b.kind === 'base' && b.id.startsWith(nameOrId),
+        )
+        if (matches.length !== 1)
+          throw new CliError(
+            'Choose one PostgreSQL base backup from fleet db backups.',
+          )
+        const { body: report } = await request<{
+          baseCovered: boolean
+          lastContiguousSegment: string | null
+          firstMissingSegment: string | null
+          scanLimitReached: boolean
+        }>('GET', path + '/' + matches[0]!.id + '/wal-coverage')
+        if (flags.json) return console.log(JSON.stringify(report, null, 2))
+        console.log(
+          report.baseCovered
+            ? 'Required base segments present.'
+            : report.scanLimitReached
+              ? 'Coverage inconclusive.'
+              : 'Required base segments missing.',
+        )
+        console.log(
+          'Last contiguous segment:',
+          report.lastContiguousSegment ?? 'none',
+        )
+        if (report.scanLimitReached) console.log('Scan limit reached.')
+        else
+          console.log(
+            'First unlisted segment:',
+            report.firstMissingSegment ?? 'none',
+          )
+        console.log('Only a restore test confirms recovery to a specific time.')
+        return
+      }
+      if (action === 'backup-health') {
+        const { body } = await request<{
+          health?: {
+            alerts: string[]
+            lastBackupAt: string | null
+            kind: string
+          }
+        }>('GET', path)
+        if (!body.health)
+          throw new CliError(
+            'Upgrade the control plane to check backup health.',
+          )
+        if (body.health.alerts.length) process.exitCode = 1
+        if (flags.json) return console.log(JSON.stringify(body.health, null, 2))
+        console.log(
+          'Last verified ' + body.health.kind + ' backup:',
+          body.health.lastBackupAt ?? 'none',
+        )
+        for (const alert of body.health.alerts) console.error(alert)
+        return
+      }
       if (action === 'backup') {
         const { body } = await request<{
           backupId: string
@@ -674,6 +801,78 @@ export const databasesCommand = {
       await connectDatabase(fleet, database, portValue)
       return
     }
+    if (action === 'shell' || action === 'import') {
+      if (!project) throw new CliError('Choose a running database.', EXIT.usage)
+      const database = await findDatabase(fleet, project, flags)
+      if (database.status !== 'running' || !database.nodeId)
+        throw new CliError('Start the database first.')
+      if (action === 'import') {
+        if (
+          database.engine !== 'postgres' ||
+          !nameOrId ||
+          flags.confirm !== database.name
+        )
+          throw new CliError(
+            'usage: fleet db import <postgres> <plain.sql> --confirm <exact-database-name>',
+            EXIT.usage,
+          )
+        await execDatabase(fleet, database, [], { f: nameOrId })
+        return
+      }
+      if (!process.stdin.isTTY)
+        throw new CliError('Use db exec for non-interactive input.', EXIT.usage)
+      const lines = createInterface({
+        input: process.stdin,
+        output: process.stderr,
+        historySize: 0,
+      })
+      try {
+        if (database.engine === 'postgres') {
+          console.error(
+            'PostgreSQL session. End statements with ; and type \\q to quit.',
+          )
+          await execDatabase(
+            fleet,
+            database,
+            [],
+            { role: flags.role ?? 'app' },
+            undefined,
+            lines,
+          )
+        } else {
+          console.error(
+            'One Redis command per line. Use a JSON array for quoted arguments. Type exit to quit.',
+          )
+          lines.setPrompt('redis> ')
+          lines.prompt()
+          for await (const line of lines) {
+            if (line.trim() === 'exit') break
+            try {
+              const command: unknown = line.trim().startsWith('[')
+                ? JSON.parse(line)
+                : line.trim().split(/\s+/)
+              if (
+                !Array.isArray(command) ||
+                !command.every((x) => typeof x === 'string')
+              )
+                throw new CliError('Expected an array of strings.')
+              if (line.trim())
+                await execDatabase(fleet, database, ['--', ...command], {
+                  role: flags.role ?? 'app',
+                })
+            } catch (error) {
+              console.error(
+                error instanceof CliError ? error.message : 'Invalid command.',
+              )
+            }
+            lines.prompt()
+          }
+        }
+      } finally {
+        lines.close()
+      }
+      return
+    }
     if (action === 'exec') {
       if (!project)
         throw new CliError(
@@ -727,7 +926,7 @@ export const databasesCommand = {
       return
     }
     throw new CliError(
-      'usage: fleet db list|create|start|stop|restart|delete|restore-deleted|link|unlink|connect|exec|targets|target|backup|backups|restore|dump …',
+      'usage: fleet db list|metrics|alerts|slow|create|start|stop|restart|delete|restore-deleted|link|unlink|connect|exec|shell|import|targets|target|backup|backups|backup-health|wal-coverage|restore|dump …',
       EXIT.usage,
     )
   },
@@ -759,12 +958,13 @@ async function execDatabase(
   trailing: string[],
   flags: Flags,
   outputPath?: string,
+  lines?: ReturnType<typeof createInterface>,
 ) {
   const dumping = outputPath !== undefined
   const role = typeof flags.role === 'string' ? flags.role : 'app'
   if (!dumping && role !== 'app' && role !== 'readonly')
     throw new CliError('--role must be app or readonly.', EXIT.usage)
-  const sql = typeof flags.c === 'string' ? flags.c : undefined
+  const sql = lines ? '' : typeof flags.c === 'string' ? flags.c : undefined
   const file = typeof flags.f === 'string' ? flags.f : undefined
   const command = trailing[0] === '--' ? trailing.slice(1) : []
   const sqlMode = sql !== undefined || file !== undefined
@@ -858,6 +1058,7 @@ async function execDatabase(
             dumping ? undefined : sql,
             file,
             database.engine,
+            lines,
           ).catch(() =>
             finish(new CliError('Could not send database command input.')),
           )
@@ -898,6 +1099,10 @@ async function execDatabase(
           )
       })
       const onOutputDrain = () => rawSocket()?.resume()
+      socket.once('close', () => {
+        output.off('drain', onOutputDrain)
+        process.stderr.off('drain', onOutputDrain)
+      })
       output.on('drain', onOutputDrain)
       if (outputPath)
         output.once('error', () =>
@@ -919,6 +1124,7 @@ async function sendInput(
   sql: string | undefined,
   file: string | undefined,
   engine: string,
+  lines?: ReturnType<typeof createInterface>,
 ) {
   const send = (data: Buffer) =>
     new Promise<void>((resolve, reject) => {
@@ -927,7 +1133,15 @@ async function sendInput(
       )
     })
   if (engine === 'postgres') {
-    if (sql !== undefined) await send(Buffer.from(sql))
+    if (lines) {
+      lines.setPrompt('sql> ')
+      lines.prompt()
+      for await (const line of lines) {
+        if (line.trim() === '\\q') break
+        await send(Buffer.from(line + '\n'))
+        lines.prompt()
+      }
+    } else if (sql !== undefined) await send(Buffer.from(sql))
     else if (file) {
       for await (const chunk of createReadStream(file))
         await send(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))

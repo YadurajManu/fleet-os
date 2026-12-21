@@ -23,6 +23,7 @@ import { z } from 'zod'
 import type { AppContext } from '../api/context.js'
 import { ApiError } from '../api/errors.js'
 import {
+  nodes,
   databaseBackupTargets,
   databaseBackups,
   databaseCredentials,
@@ -32,6 +33,8 @@ import {
 } from '../db/schema.js'
 import { recordAudit } from '../lib/audit.js'
 import { openSecret, sealSecret } from '../lib/crypto.js'
+import { backupHealth } from './backup-health.js'
+import { requireDatabaseCapabilities } from './capabilities.js'
 import { runtimeIntent } from './lifecycle.js'
 import { enqueueDatabaseOperation } from './operations.js'
 import { databaseBackupPrefix, type EngineCommand } from './engines.js'
@@ -293,7 +296,7 @@ export async function listDatabaseBackups(
   scope: { fleetId: string; project: string; databaseId: string },
 ) {
   const [database] = await ctx.db
-    .select({ id: tenantDatabases.id })
+    .select()
     .from(tenantDatabases)
     .where(
       and(
@@ -303,11 +306,12 @@ export async function listDatabaseBackups(
       ),
     )
   if (!database) throw ApiError.notFound('Database')
-  return ctx.db
+  const backups = await ctx.db
     .select()
     .from(databaseBackups)
     .where(eq(databaseBackups.databaseId, database.id))
     .orderBy(asc(databaseBackups.createdAt))
+  return { backups, health: backupHealth(database, backups) }
 }
 
 export async function getDatabaseWalCoverage(
@@ -522,6 +526,19 @@ export async function createDatabaseRestore(
       'database_unavailable',
       'Start the target database and wait until it is running before restoring.',
     )
+  if (backup.kind === 'rdb' || recoveryTarget?.type === 'time') {
+    const [node] = await ctx.db
+      .select({ capabilities: nodes.databaseCapabilities })
+      .from(nodes)
+      .where(and(eq(nodes.id, target.nodeId), eq(nodes.fleetId, scope.fleetId)))
+    requireDatabaseCapabilities(node?.capabilities, [
+      'database.runtime.v1',
+      'database.exec.v1',
+      backup.kind === 'rdb'
+        ? 'database.redis-restore.v1'
+        : 'database.postgres-time.v1',
+    ])
+  }
   return enqueueDatabaseOperation(
     ctx,
     { fleetId: scope.fleetId, project: scope.project, databaseId: target.id },

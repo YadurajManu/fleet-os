@@ -6,6 +6,8 @@ export const DATABASE_CAPABILITIES = [
   'database.tcp.v1',
   'database.exec.v1',
   'database.backup.v1',
+  'database.redis-restore.v1',
+  'database.postgres-time.v1',
   'database.metrics.v1',
 ] as const
 

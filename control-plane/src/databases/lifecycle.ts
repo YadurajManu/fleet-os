@@ -65,7 +65,11 @@ export async function databaseView(
 ) {
   const [node] = row.nodeId
     ? await ctx.db
-        .select({ name: nodes.name, status: nodes.status })
+        .select({
+          name: nodes.name,
+          status: nodes.status,
+          capabilities: nodes.databaseCapabilities,
+        })
         .from(nodes)
         .where(and(eq(nodes.id, row.nodeId), eq(nodes.fleetId, row.fleetId)))
     : []
@@ -94,6 +98,13 @@ export async function databaseView(
     backupTargetId: row.backupTargetId,
     backupConfigured: row.backupTargetId !== null,
     warnings: [
+      ...(row.engine === 'redis' &&
+      row.mode === 'durable' &&
+      !node?.capabilities?.includes('database.redis-restore.v1')
+        ? [
+            'Upgrade this node’s Fleet agent before restoring Redis backups into this database.',
+          ]
+        : []),
       ...(row.backupTargetId
         ? []
         : [
@@ -152,7 +163,7 @@ function registryAuth(ctx: AppContext): string {
   })
 }
 
-async function storedCredentials(
+export async function storedCredentials(
   ctx: AppContext,
   database: typeof tenantDatabases.$inferSelect,
 ): Promise<EngineCredentials> {

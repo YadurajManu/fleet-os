@@ -1,5 +1,5 @@
 import type { FastifyBaseLogger } from 'fastify'
-import { and, asc, eq, lte, ne } from 'drizzle-orm'
+import { and, asc, eq, lte, ne, isNull, isNotNull, gt } from 'drizzle-orm'
 import { z } from 'zod'
 import type { AppContext } from '../api/context.js'
 import { ApiError } from '../api/errors.js'
@@ -113,6 +113,8 @@ export class DatabaseWorker {
   private timer: NodeJS.Timeout | undefined
   private active: Promise<boolean> | undefined
   private nextBackupScan = 0
+  private scheduleCursor?: string
+  private logger?: Pick<FastifyBaseLogger, 'warn'>
   private tunnel: DatabaseTunnel
   constructor(private ctx: AppContext) {
     this.tunnel = new DatabaseTunnel(ctx.tunnels)
@@ -120,6 +122,7 @@ export class DatabaseWorker {
 
   start(log: Pick<FastifyBaseLogger, 'warn'>): void {
     if (this.timer) return
+    this.logger = log
     this.timer = setInterval(() => {
       void this.tick().catch(() => {
         log.warn('Database worker could not claim pending work; will retry.')
@@ -142,7 +145,9 @@ export class DatabaseWorker {
     return this.active
   }
   private async run(): Promise<boolean> {
-    await this.queueScheduledBackups()
+    await this.queueScheduledBackups().catch(() =>
+      this.logger?.warn('Database schedule scan failed. Retrying next minute.'),
+    )
     const claim = await claimDatabaseOperation(this.ctx, [
       'create',
       'start',
@@ -174,11 +179,20 @@ export class DatabaseWorker {
       .where(
         and(
           eq(databaseBackupSchedules.enabled, true),
+          isNull(tenantDatabases.deletedAt),
+          isNotNull(tenantDatabases.backupTargetId),
+          eq(tenantDatabases.status, 'running'),
+          this.scheduleCursor
+            ? gt(databaseBackupSchedules.databaseId, this.scheduleCursor)
+            : undefined,
           lte(databaseBackupSchedules.nextRunAt, new Date()),
         ),
       )
-      .orderBy(asc(databaseBackupSchedules.nextRunAt))
+      .orderBy(asc(databaseBackupSchedules.databaseId))
       .limit(20)
+    this.scheduleCursor =
+      due.length === 20 ? due.at(-1)?.database.id : undefined
+    if (this.scheduleCursor) this.nextBackupScan = Date.now() + 1000
     for (const { schedule, database, orgId } of due) {
       if (
         database.deletedAt ||
@@ -205,7 +219,14 @@ export class DatabaseWorker {
       } catch (error) {
         if (error instanceof ApiError && error.code === 'database_busy')
           continue
-        throw error
+        this.logger?.warn(
+          {
+            databaseId: database.id,
+            code: error instanceof ApiError ? error.code : 'queue_failed',
+          },
+          'Scheduled backup could not be queued. Retrying next scan.',
+        )
+        continue
       }
       await this.ctx.db
         .update(databaseBackupSchedules)
@@ -347,6 +368,14 @@ export class DatabaseWorker {
           !parsed.data.actorUserId
         )
           throw new Error('restore_intent_invalid')
+        if (database.engine === 'redis')
+          requireDatabaseCapabilities(node?.capabilities, [
+            'database.redis-restore.v1',
+          ])
+        if (parsed.data.recoveryTarget?.type === 'time')
+          requireDatabaseCapabilities(node?.capabilities, [
+            'database.postgres-time.v1',
+          ])
         let restoreProgress = Math.max(operation.progress, 20)
         await checkpointDatabaseOperation(
           this.ctx,

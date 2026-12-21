@@ -215,7 +215,10 @@ test('restore targets are validated and portable dumps never contain credentials
   })
   assert.equal(restored.type, 'wal-g')
   if (restored.type === 'wal-g')
-    assert.equal(restored.recovery.recovery_target_time, '2026-11-16T01:00:00Z')
+    assert.equal(
+      restored.recovery.recovery_target_time,
+      '2026-11-16 01:00:00+00:00',
+    )
   assert.throws(
     () => postgresEngine.restore(input, { backup: 'LATEST;rm -rf /' }),
     { code: 'invalid_database_engine' },

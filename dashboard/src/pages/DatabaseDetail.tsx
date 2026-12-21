@@ -87,7 +87,11 @@ function DatabaseDetailContent({
     5000,
   )
   const backupsResult = usePoll(
-    () => api<{ backups: DatabaseBackup[] }>(backupsPath),
+    () =>
+      api<{
+        backups: DatabaseBackup[]
+        health?: { alerts: string[]; lastBackupAt: string | null; kind: string }
+      }>(backupsPath),
     backupsPath,
     5000,
   )
@@ -279,12 +283,17 @@ function DatabaseDetailContent({
         ? /^[A-Za-z0-9_-]{1,63}$/.test(pitrTarget.slice(5))
           ? { type: 'name' as const, value: pitrTarget.slice(5) }
           : null
-        : Number.isNaN(Date.parse(pitrTarget))
+        : !/(Z|[+-]\d\d:\d\d)$/.test(pitrTarget) ||
+            Number.isNaN(Date.parse(pitrTarget))
           ? null
           : { type: 'time' as const, value: new Date(pitrTarget).toISOString() }
       : undefined
     if (recoveryTarget === null) {
-      setError(new Error('Use an ISO timestamp or name:RESTORE_POINT.'))
+      setError(
+        new Error(
+          'Use an ISO timestamp with a time zone or name:RESTORE_POINT.',
+        ),
+      )
       return
     }
     setRestoreBusy(true)
@@ -442,6 +451,9 @@ function DatabaseDetailContent({
         )}
       </header>
       <ErrorNote error={error ?? result.error} />
+      {available && database.status === 'running' && (
+        <MetricsPanel key={path} path={path} />
+      )}
       {database.deletedAt && (
         <Panel title="Database recovery period">
           <div className="flex flex-wrap items-center justify-between gap-4 p-5">
@@ -491,6 +503,18 @@ function DatabaseDetailContent({
       <Panel title="Database backups">
         <div className="space-y-4 p-5">
           <ErrorNote error={backupsResult.error} />
+          {backupsResult.data?.health?.lastBackupAt && (
+            <p className="text-sm">
+              Last verified {backupsResult.data.health.kind} backup ·{' '}
+              {since(backupsResult.data.health.lastBackupAt)}
+            </p>
+          )}
+          {database.backupTargetId &&
+            backupsResult.data?.health?.alerts.map((message) => (
+              <p key={message} role="alert" className="text-sm text-amber-400">
+                {message}
+              </p>
+            ))}
           <ErrorNote error={restoreTargetsResult.error} />
           {!database.backupTargetId && (
             <p className="text-sm text-[var(--color-fg-muted)]">
@@ -566,7 +590,7 @@ function DatabaseDetailContent({
                       />
                     </label>
                     <label className="grid gap-1 text-xs text-[var(--color-fg-muted)]">
-                      Recovery target (optional)
+                      Recovery target for all base restores (optional)
                       <input
                         aria-label="PostgreSQL recovery target"
                         value={pitrTarget}
@@ -691,6 +715,11 @@ function DatabaseDetailContent({
                       </p>
                     )}
                   </div>
+                  {backup.kind === 'base' && backup.verifiedAt && (
+                    <WalCheck
+                      path={backupsPath + '/' + backup.id + '/wal-coverage'}
+                    />
+                  )}
                   <StatusPill
                     status={backup.verifiedAt ? 'verified' : backup.state}
                   />
@@ -1053,6 +1082,171 @@ function DatabaseTargetAssignment({
           </Button>
         )}
         <ErrorNote error={error ?? targets.error} />
+      </div>
+    </Panel>
+  )
+}
+
+function WalCheck({ path }: { path: string }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const [report, setReport] = useState<{
+    baseCovered: boolean
+    lastContiguousSegment: string | null
+    firstMissingSegment: string | null
+    scanLimitReached: boolean
+  } | null>(null)
+  async function check() {
+    setBusy(true)
+    setError(null)
+    setReport(null)
+    try {
+      setReport(await api<NonNullable<typeof report>>(path))
+    } catch (err) {
+      setError(err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="max-w-sm text-xs">
+      <Button disabled={busy} variant="secondary" onClick={() => void check()}>
+        {busy ? 'Checking…' : 'Check WAL coverage'}
+      </Button>
+      <ErrorNote error={error} />
+      {report && (
+        <div role="status" className="mt-2 break-words">
+          <p>
+            {report.baseCovered
+              ? 'Required base segments present.'
+              : report.scanLimitReached
+                ? 'Coverage inconclusive.'
+                : 'Required base segments missing.'}
+          </p>
+          <p>
+            Last contiguous segment · {report.lastContiguousSegment ?? 'none'}
+          </p>
+          {report.scanLimitReached ? (
+            <p>Scan limit reached.</p>
+          ) : (
+            <p>
+              First unlisted segment · {report.firstMissingSegment ?? 'none'}
+            </p>
+          )}
+          <p>Run a restore test to confirm recovery to a specific time.</p>
+        </div>
+      )}
+    </div>
+  )
+}
+
+type MetricSample = {
+  sampledAt: string
+  alerts: string[]
+  metrics: {
+    connections?: { active: number; idle: number; max: number }
+    size_bytes?: number
+    blocked?: number
+    transactions?: number
+    used_memory?: number
+    maxmemory?: number
+    connected_clients?: number
+    instantaneous_ops_per_sec?: number
+    evicted_keys?: number
+    slow?: Array<{
+      queryid: string
+      calls: number
+      mean_exec_time: number
+      total_exec_time: number
+    }>
+  }
+}
+function MetricsPanel({ path }: { path: string }) {
+  const { data, error, refetch } = usePoll(
+    () => api<MetricSample>(path + '/metrics'),
+    path + '/metrics',
+    60000,
+  )
+  const m = data?.metrics
+  const memory = (value?: number) =>
+    value === undefined ? '—' : (value / 1048576).toFixed(1) + ' MiB'
+  const stats = m?.connections
+    ? [
+        ['Active / idle', m.connections.active + ' / ' + m.connections.idle],
+        ['Database size', memory(m.size_bytes)],
+        ['Transactions', m.transactions],
+        ['Blocked sessions', m.blocked],
+      ]
+    : [
+        ['Connected clients', m?.connected_clients],
+        ['Memory used', memory(m?.used_memory)],
+        ['Operations / sec', m?.instantaneous_ops_per_sec],
+        ['Evicted keys', m?.evicted_keys],
+      ]
+  return (
+    <Panel title="Engine metrics">
+      <div className="grid gap-4 p-5">
+        <div className="flex items-center justify-between text-xs text-[var(--color-fg-muted)]">
+          <span>
+            {data?.sampledAt
+              ? 'Sampled ' +
+                new Date(data.sampledAt).toLocaleTimeString() +
+                ' · refreshes every minute'
+              : error
+                ? 'Sample unavailable'
+                : 'Reading engine metrics…'}
+          </span>
+          <Button variant="secondary" onClick={() => refetch()}>
+            Refresh
+          </Button>
+        </div>
+        <ErrorNote error={error} />
+        {data?.alerts?.map((message) => (
+          <p key={message} role="alert" className="text-sm text-amber-400">
+            {message}
+          </p>
+        ))}
+        {m && (
+          <dl className="grid grid-cols-2 gap-4 md:grid-cols-4">
+            {stats.map(([label, value]) => (
+              <div key={label}>
+                <dt className="text-xs text-[var(--color-fg-muted)]">
+                  {label}
+                </dt>
+                <dd className="mt-1 font-mono text-lg">{value ?? '—'}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        {!!m?.slow?.length && (
+          <details>
+            <summary className="cursor-pointer text-sm">
+              Statements by total execution time
+            </summary>
+            <div className="overflow-x-auto">
+              <table className="mt-3 w-full text-left text-xs">
+                <thead>
+                  <tr>
+                    <th>Query ID</th>
+                    <th>Calls</th>
+                    <th>Mean ms</th>
+                    <th>Total ms</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {m.slow.map((q, i) => (
+                    <tr key={i}>
+                      <td className="py-1 font-mono">{q.queryid}</td>
+                      <td>{q.calls}</td>
+                      <td>{q.mean_exec_time.toFixed(2)}</td>
+                      <td>{q.total_exec_time.toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
       </div>
     </Panel>
   )

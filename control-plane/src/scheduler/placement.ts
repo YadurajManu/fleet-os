@@ -67,6 +67,11 @@ export function filterNodes(
       continue
     }
 
+    if (service.linkedDatabaseNodeIds?.some(id => id !== node.id)) {
+      reject(node, 'database_elsewhere', 'This node cannot reach all linked database networks. Place the service and its databases together.')
+      continue
+    }
+
     // A volume cannot follow the workload across machines (PRD 7.7).
     if ((service.persistentVolume || service.workloadClass === 'stateful') && service.volumeNodeId && service.volumeNodeId !== node.id) {
       reject(node, 'volume_elsewhere', `volume lives on another node and cannot move automatically`)
@@ -242,7 +247,7 @@ export function place(
   const candidates = rankNodes(service, eligible)
   const winner = candidates[0]!
   if (service.preferredNodeIds?.length && !service.preferredNodeIds.includes(winner.nodeId)) {
-    warnings.push('Linked database is on another node; database traffic crosses the tunnel and adds network latency.')
+    warnings.push('Placement is outside the preferred nodes. Check network reachability and latency.')
   }
 
 
@@ -277,5 +282,8 @@ export function rejectionCounts(rejected: Rejection[]): string {
 
 function summarise(service: ServiceSpec, nodes: NodeSnapshot[], rejected: Rejection[]): string {
   if (!nodes.length) return `No nodes in this fleet to place "${service.name}" on.`
+  if (rejected.some(r => r.code === 'database_elsewhere')) {
+    return `No eligible node for "${service.name}". Linked databases require the same node as the service. Check capacity, pinning and link placement. (${rejectionCounts(rejected)})`
+  }
   return `No eligible node for "${service.name}" among ${nodes.length}: ${rejectionCounts(rejected)}.`
 }
