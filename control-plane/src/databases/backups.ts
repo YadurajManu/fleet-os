@@ -7,6 +7,8 @@ import {
   randomBytes,
   randomUUID,
 } from 'node:crypto'
+import { postgresCredentialScript } from './access.js'
+import type { EngineCredentials } from './engines.js'
 import { PassThrough, Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { and, asc, eq, inArray, ne } from 'drizzle-orm'
@@ -576,7 +578,7 @@ export async function downloadDatabaseBackup(
   ctx: AppContext,
   scope: { fleetId: string; project: string; databaseId: string },
   backupId: string,
-  actor: { orgId: string; userId: string },
+  actor: { orgId: string; userId?: string },
   action = 'database.backup.downloaded',
 ) {
   const [backup] = await ctx.db
@@ -655,6 +657,7 @@ export async function downloadDatabaseBackup(
   await recordAudit(ctx.db, {
     orgId: actor.orgId,
     actorUserId: actor.userId,
+    actorKind: actor.userId ? 'user' : 'system',
     action,
     targetType: 'database',
     targetId: scope.databaseId,
@@ -742,9 +745,10 @@ export async function runDatabaseRestore(
   target: typeof tenantDatabases.$inferSelect,
   identity: DatabaseIdentity,
   recoveryTarget: { type: 'time' | 'name'; value: string } | undefined,
-  actor: { orgId: string; userId: string },
+  actor: { orgId: string; userId?: string },
   signal: AbortSignal,
   progress: (step: string, value: number) => Promise<void>,
+  drillCredentials?: EngineCredentials,
 ) {
   const [source] = await ctx.db
     .select()
@@ -795,10 +799,12 @@ export async function runDatabaseRestore(
         eq(databaseCredentials.role, 'owner'),
       ),
     )
-  if (!role) throw new Error('restore_credentials_missing')
-  const credentials = JSON.parse(
-    openSecret(role.encryptedValue, ctx.config.SECRETS_MASTER_KEY),
-  ) as { username: string; password: string }
+  if (!role && !drillCredentials) throw new Error('restore_credentials_missing')
+  const credentials =
+    drillCredentials?.owner ??
+    (JSON.parse(
+      openSecret(role!.encryptedValue, ctx.config.SECRETS_MASTER_KEY),
+    ) as { username: string; password: string })
   const targetCredentialRows = await ctx.db
     .select()
     .from(databaseCredentials)
@@ -808,18 +814,20 @@ export async function runDatabaseRestore(
         eq(databaseCredentials.generation, target.generation),
       ),
     )
-  const targetCredentials = Object.fromEntries(
-    targetCredentialRows.map((item) => [
-      item.role,
-      JSON.parse(
-        openSecret(item.encryptedValue, ctx.config.SECRETS_MASTER_KEY),
-      ),
-    ]),
-  ) as {
-    owner: { username: string; password: string }
-    app: { username: string; password: string }
-    readonly: { username: string; password: string }
-  }
+  const targetCredentials =
+    drillCredentials ??
+    (Object.fromEntries(
+      targetCredentialRows.map((item) => [
+        item.role,
+        JSON.parse(
+          openSecret(item.encryptedValue, ctx.config.SECRETS_MASTER_KEY),
+        ),
+      ]),
+    ) as {
+      owner: { username: string; password: string }
+      app: { username: string; password: string }
+      readonly: { username: string; password: string }
+    })
   const databaseName = target.name.replaceAll('-', '_')
   const command = (args: string[]) => ({
     command: args,
@@ -1017,18 +1025,20 @@ export async function runDatabaseRestore(
             eq(databaseCredentials.generation, database.generation),
           ),
         )
-      const credentials = Object.fromEntries(
-        rows.map((item) => [
-          item.role,
-          JSON.parse(
-            openSecret(item.encryptedValue, ctx.config.SECRETS_MASTER_KEY),
-          ),
-        ]),
-      ) as {
-        owner: { username: string; password: string }
-        app: { username: string; password: string }
-        readonly: { username: string; password: string }
-      }
+      const credentials =
+        (database.id === target.id ? drillCredentials : undefined) ??
+        (Object.fromEntries(
+          rows.map((item) => [
+            item.role,
+            JSON.parse(
+              openSecret(item.encryptedValue, ctx.config.SECRETS_MASTER_KEY),
+            ),
+          ]),
+        ) as {
+          owner: { username: string; password: string }
+          app: { username: string; password: string }
+          readonly: { username: string; password: string }
+        })
       const images = database.images
       if (!images.primary || !images.pooler)
         throw new Error('restore_images_missing')
@@ -1127,12 +1137,26 @@ export async function runDatabaseRestore(
             env: { PGPASSWORD: sourceOwner.password },
             stdin: [
               `ALTER ROLE fleet_owner PASSWORD '${targetCredentials.owner.password}';`,
-              `ALTER ROLE fleet_app PASSWORD '${targetCredentials.app.password}';`,
-              `ALTER ROLE fleet_readonly PASSWORD '${targetCredentials.readonly.password}';`,
+              postgresCredentialScript(targetCredentials, true, true),
             ].join('\n'),
           },
         ]
-      : []
+      : [
+          {
+            command: [
+              'psql',
+              '-X',
+              '-v',
+              'ON_ERROR_STOP=1',
+              '-U',
+              credentials.username,
+              '-d',
+              targetName,
+            ],
+            env: { PGPASSWORD: credentials.password },
+            stdin: postgresCredentialScript(targetCredentials, true, true),
+          },
+        ]
     await tunnel.runOperation(
       {
         ...targetRuntime,
@@ -1148,13 +1172,23 @@ export async function runDatabaseRestore(
             ? { targetName: recoveryTarget.value }
             : {}),
           env: sourceContainer.container.env,
-          files: sourceContainer.container.files,
-          ...(restoringIntoAnotherDatabase
-            ? {
-                postCommands,
-                finalReadiness: targetRuntime.readiness,
-              }
-            : {}),
+          // A restored copy must never publish its new timeline into the source archive.
+          // Restrict it to loopback while source credentials are still installed.
+          files: sourceContainer.container.files.map((file) =>
+            file.path === '/etc/fleet/postgresql.conf'
+              ? {
+                  ...file,
+                  content:
+                    file.content +
+                    (restoringIntoAnotherDatabase
+                      ? '\narchive_mode = off'
+                      : '') +
+                    "\nlisten_addresses = '127.0.0.1'\n",
+                }
+              : file,
+          ),
+          postCommands,
+          finalReadiness: targetRuntime.readiness,
         },
       },
       signal,

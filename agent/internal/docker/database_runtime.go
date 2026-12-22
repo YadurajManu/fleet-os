@@ -26,6 +26,7 @@ type DatabaseRuntime struct {
 }
 
 type DatabaseOperation struct {
+	Disposable   bool                    `json:"disposable,omitempty"`
 	Images       []DatabaseImage         `json:"images,omitempty"`
 	RegistryAuth string                  `json:"registryAuth,omitempty"`
 	ReserveBytes int64                   `json:"reserveBytes,omitempty"`
@@ -50,6 +51,7 @@ type DatabaseRestore struct {
 }
 
 type DatabaseReceipt struct {
+	Disposable   bool             `json:"disposable,omitempty"`
 	Identity     DatabaseIdentity `json:"identity"`
 	OperationID  string           `json:"operationId"`
 	Action       string           `json:"action"`
@@ -109,7 +111,7 @@ func (r *DatabaseRuntime) Apply(ctx context.Context, operation DatabaseOperation
 	if r.Docker == nil || r.Dir == "" || !identity.valid() || identity.NodeID != r.NodeID || identity.FleetID != r.FleetID || !databaseUUID.MatchString(operation.ID) {
 		return nil, databaseFailure("operation scope validation")
 	}
-	if operation.Action != "provision" && operation.Action != "start" && operation.Action != "stop" && operation.Action != "restart" && operation.Action != "delete" && operation.Action != "restore" {
+	if operation.Action != "provision" && operation.Action != "start" && operation.Action != "stop" && operation.Action != "restart" && operation.Action != "delete" && operation.Action != "restore" && operation.Action != "discard-drill" && operation.Action != "reload-access" {
 		return nil, databaseFailure("operation action validation")
 	}
 	if len(operation.Containers) > 2 {
@@ -140,6 +142,41 @@ func (r *DatabaseRuntime) Apply(ctx context.Context, operation DatabaseOperation
 	if err != nil {
 		return nil, err
 	}
+	if operation.Action == "discard-drill" || operation.Action == "reload-access" {
+		if receipt == nil || receipt.Identity != identity {
+			return nil, databaseFailure("maintenance scope")
+		}
+		result := *receipt
+		result.Action = operation.Action
+		result.OperationID = operation.ID
+		result.Fingerprint = fingerprint
+		result.Complete = true
+		if operation.Action == "reload-access" {
+			if !receipt.Complete || receipt.Phase != "running" || len(operation.Containers) != 1 {
+				return nil, databaseFailure("access reload state")
+			}
+			if err := r.Docker.reloadAccess(ctx, operation.Containers[0]); err != nil {
+				return nil, err
+			}
+			return &result, nil
+		}
+		if !receipt.Disposable {
+			return nil, databaseFailure("only disposable restore drills can be removed")
+		}
+		volume := "fleet-db-" + identity.ID + "-data"
+		for i := len(receipt.Roles) - 1; i >= 0; i-- {
+			spec := DatabaseContainerSpec{Identity: identity, Volume: volume}
+			spec.Container.Role = receipt.Roles[i]
+			if err := r.Docker.RemoveDatabaseContainer(ctx, spec); err != nil {
+				return nil, err
+			}
+		}
+		if err := r.Docker.removeDatabaseVolume(ctx, volume, identity, "data"); err != nil {
+			return nil, err
+		}
+		result.Phase = "stopped"
+		return &result, r.save(&result)
+	}
 	if receipt != nil {
 		// A new generation needs an explicit fenced recovery workflow; an operation cannot silently relabel an old primary.
 		if receipt.Identity != identity {
@@ -169,7 +206,7 @@ func (r *DatabaseRuntime) Apply(ctx context.Context, operation DatabaseOperation
 		if operation.Action != "provision" {
 			return nil, databaseFailure("database receipt missing; reconcile explicitly")
 		}
-		receipt = &DatabaseReceipt{Identity: identity, OperationID: operation.ID, Action: operation.Action, Fingerprint: fingerprint, Phase: "prepare", Roles: []string{"database"}}
+		receipt = &DatabaseReceipt{Disposable: operation.Disposable, Identity: identity, OperationID: operation.ID, Action: operation.Action, Fingerprint: fingerprint, Phase: "prepare", Roles: []string{"database"}}
 		if roles["pooler"] {
 			receipt.Roles = append(receipt.Roles, "pooler")
 		}

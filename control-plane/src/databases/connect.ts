@@ -399,13 +399,34 @@ function bridge(
     stream.destroy()
     if (client.readyState === client.OPEN) client.close()
   }
+  let lastPong = Date.now()
+  if (recheck)
+    client.on('pong', () => {
+      lastPong = Date.now()
+    })
+  let checking = false
   const authorizationTimer = setInterval(() => {
-    if (recheck && client.readyState === client.OPEN) client.ping()
+    if (recheck && client.readyState === client.OPEN) {
+      if (Date.now() - lastPong > 20000) {
+        client.terminate()
+        finish()
+        return
+      }
+      client.ping()
+    }
+    if (checking) {
+      finish()
+      return
+    }
+    checking = true
     void (recheck ? recheck() : sessionActive(ctx.redis, claims!))
       .then((active) => {
         if (!active || (claims && Date.now() >= claims.exp * 1000)) finish()
       })
       .catch(finish)
+      .finally(() => {
+        checking = false
+      })
   }, 5000)
   authorizationTimer.unref()
 

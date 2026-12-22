@@ -212,6 +212,23 @@ test('database detail restores a verified base backup into the selected database
     else if (path.includes('/databases?project='))
       body = { databases: [source, target], nextCursor: null }
     else if (path.endsWith('/links')) body = { links: [], services: [] }
+    else if (path.endsWith('/maintenance'))
+      body = {
+        intervalDays: 7,
+        drillStatus: 'succeeded',
+        history: [
+          {
+            id: 'evt',
+            action: 'database.migration.failed',
+            deployment: 'deployment-id',
+            at: new Date().toISOString(),
+            exitCode: 7,
+            tool: 'prisma',
+            backupId: 'base-id',
+            point: 'fleet_point',
+          },
+        ],
+      }
     else if (path.endsWith('/metrics'))
       body = {
         sampledAt: new Date().toISOString(),
@@ -266,6 +283,9 @@ test('database detail restores a verified base backup into the selected database
       ),
     )
     assert.match(host.textContent ?? '', /Waiting for locks/)
+    assert.match(host.textContent ?? '', /Migration failed/)
+    assert.match(host.textContent ?? '', /exit 7/)
+    assert.match(host.textContent ?? '', /Restore drills · succeeded/)
     const check = [...host.querySelectorAll('button')].find((item) =>
       item.textContent?.includes('Check WAL coverage'),
     )!

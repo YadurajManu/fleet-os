@@ -546,6 +546,16 @@ function DatabaseDetailContent({
           onUpdated={result.refetch}
         />
       )}
+      {!database.deletedAt && (
+        <Maintenance
+          key={path + '/maintenance'}
+          path={path}
+          name={database.name}
+          postgres={database.engine === 'postgres'}
+          durable={database.mode !== 'cache'}
+          manage={canManageAccess}
+        />
+      )}
       <Panel title="Database backups">
         <div className="space-y-4 p-5">
           <ErrorNote error={backupsResult.error} />
@@ -1436,5 +1446,224 @@ function RetentionForm({
         </button>
       </form>
     </details>
+  )
+}
+
+type MaintenanceEvent = {
+  id: string
+  at: string
+  action: string
+  deployment?: string
+  tool?: string
+  elapsedMs?: number
+  exitCode?: number
+  backupId?: string
+  point?: string
+}
+const eventLabels: Record<string, string> = {
+  checkpoint: 'Creating restore point and checking archived WAL',
+  checkpoint_failed: 'Restore point check failed',
+  reserving: 'Restore point verified · reserving capacity',
+  capacity_failed: 'Could not reserve capacity',
+  started: 'Running migration',
+  succeeded: 'Migration succeeded',
+  failed: 'Migration failed · inspect schema before retrying',
+}
+function Maintenance({
+  path,
+  name,
+  postgres,
+  durable,
+  manage,
+}: {
+  path: string
+  name: string
+  postgres: boolean
+  durable: boolean
+  manage: boolean
+}) {
+  const url = path + '/maintenance'
+  const { data, error, refetch } = usePoll(
+    () =>
+      api<{
+        history: MaintenanceEvent[]
+        intervalDays?: number
+        nextDrillAt?: string
+        drillStatus?: string
+        drillAt?: string
+        rotationStatus?: string
+        rotatedAt?: string
+      }>(url),
+    url,
+    3000,
+  )
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<unknown>(null)
+  async function submit(body: Record<string, unknown>) {
+    setBusy(true)
+    setProblem(null)
+    try {
+      await api(url, { method: 'POST', body })
+      refetch()
+    } catch (err) {
+      setProblem(err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const history = data?.history?.filter((item) => item.deployment) ?? []
+  const pending =
+    busy ||
+    ['queued', 'restoring', 'checking', 'verified'].includes(
+      data?.drillStatus ?? '',
+    ) ||
+    ['queued', 'preparing', 'rolling'].includes(data?.rotationStatus ?? '')
+  return (
+    <>
+      <Panel title="Recovery and access">
+        <div className="divide-y divide-[var(--color-line)] px-5 text-sm">
+          <ErrorNote error={problem ?? error} />
+          {durable && (
+            <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+              <div>
+                <p className="font-medium">
+                  Restore drills ·{' '}
+                  {data?.drillStatus?.replaceAll('_', ' ') ?? 'Never run'}
+                </p>
+                <p className="mt-1 text-xs text-[var(--color-fg-muted)]">
+                  {data?.drillAt
+                    ? 'Last check ' + since(data.drillAt) + ' · '
+                    : ''}
+                  {data?.nextDrillAt
+                    ? 'Next check ' +
+                      new Date(data.nextDrillAt).toLocaleString()
+                    : 'Verify a backup in a disposable database on this node.'}
+                </p>
+              </div>
+              {manage && (
+                <div className="flex items-center gap-3">
+                  <select
+                    aria-label="Restore drill schedule"
+                    disabled={pending}
+                    className="rounded-md border border-[var(--color-line)] bg-transparent p-2 text-xs"
+                    value={data?.intervalDays ?? 0}
+                    onChange={(e) =>
+                      void submit({
+                        action: 'schedule',
+                        days: Number(e.target.value) || null,
+                      })
+                    }
+                  >
+                    <option value={0}>Manual only</option>
+                    <option value={1}>Daily</option>
+                    <option value={7}>Weekly</option>
+                    <option value={30}>Every 30 days</option>
+                    {data?.intervalDays &&
+                      ![1, 7, 30].includes(data.intervalDays) && (
+                        <option value={data.intervalDays}>
+                          Every {data.intervalDays} days
+                        </option>
+                      )}
+                  </select>
+                  <Button
+                    disabled={pending}
+                    onClick={() => void submit({ action: 'drill' })}
+                  >
+                    Run drill
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <div>
+              <p className="font-medium">
+                Credential rotation ·{' '}
+                {data?.rotationStatus?.replaceAll('_', ' ') ?? 'Never run'}
+              </p>
+              <p className="mt-1 text-xs text-[var(--color-fg-muted)]">
+                {data?.rotatedAt
+                  ? 'Last rotated ' + since(data.rotatedAt) + ' · '
+                  : ''}
+                Replaces app and read-only logins after linked services roll
+                out.
+              </p>
+              {data?.rotationStatus === 'failed' && (
+                <p role="alert" className="mt-1 text-xs text-amber-400">
+                  Check agent connectivity and linked releases. Redeploy failed
+                  services before retrying.
+                </p>
+              )}
+            </div>
+            {manage && (
+              <Button
+                disabled={pending}
+                onClick={() => {
+                  const confirmation = window.prompt(
+                    'External clients will need new credentials. To rotate linked credentials, type ' +
+                      name,
+                  )
+                  if (confirmation === name)
+                    void submit({ action: 'rotate', confirmation })
+                }}
+              >
+                Rotate credentials
+              </Button>
+            )}
+          </div>
+        </div>
+      </Panel>
+      {postgres && (
+        <Panel
+          title="Migration activity"
+          right={<span className="text-xs">Refreshes every 3s</span>}
+        >
+          <div
+            className="max-h-80 overflow-auto px-5 text-sm"
+            aria-live="polite"
+          >
+            {!history.length && (
+              <p className="py-4 text-[var(--color-fg-muted)]">
+                No migration runs yet. Configure a linked service below.
+              </p>
+            )}
+            {history.map((event) => {
+              const phase = event.action.split('.').pop()!
+              return (
+                <div
+                  key={event.id}
+                  className="border-b border-[var(--color-line)] py-3 last:border-0"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={
+                        phase.endsWith('failed') ? 'text-amber-400' : ''
+                      }
+                    >
+                      {eventLabels[phase] ?? phase}
+                    </span>
+                    <time className="text-xs text-[var(--color-fg-muted)]">
+                      {new Date(event.at).toLocaleString()}
+                    </time>
+                  </div>
+                  <p className="mt-1 font-mono text-xs text-[var(--color-fg-muted)]">
+                    {event.deployment?.slice(0, 8)} · {event.tool} ·{' '}
+                    {((event.elapsedMs ?? 0) / 1000).toFixed(1)}s{' '}
+                    {event.exitCode != null && ' · exit ' + event.exitCode}
+                  </p>
+                  {event.point &&
+                    event.backupId &&
+                    ['failed', 'succeeded'].includes(phase) && (
+                      <Copyable
+                        text={`fleet db restore ${name} ${event.backupId} --into recovery --to name:${event.point}`}
+                      />
+                    )}
+                </div>
+              )
+            })}
+          </div>
+        </Panel>
+      )}
+    </>
   )
 }

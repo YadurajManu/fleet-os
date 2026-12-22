@@ -1,3 +1,8 @@
+import {
+  maintenanceInput,
+  maintenanceView,
+  requestMaintenance,
+} from '../databases/maintenance.js'
 import { retentionInput, setRetention } from '../databases/retention.js'
 import { databaseMetrics } from '../databases/metrics.js'
 import { DatabaseTunnel } from '../databases/tunnel.js'
@@ -133,6 +138,33 @@ export async function databaseRoutes(app: FastifyInstance) {
     },
   )
   const base = '/fleets/:fleetId/projects/:project/databases'
+  app.get(
+    base + '/:databaseId/maintenance',
+    { preHandler: requireFleetPermission('database.read') },
+    async (req) => {
+      const { fleetId, project, databaseId } = parseRequest(detail, req.params)
+      return maintenanceView(
+        ctx,
+        await loadDatabase(ctx, fleetId, project, databaseId),
+        req.orgId!,
+      )
+    },
+  )
+  app.post(
+    base + '/:databaseId/maintenance',
+    { preHandler: requireFleetPermission('database.access') },
+    async (req) => {
+      const { fleetId, project, databaseId } = parseRequest(detail, req.params)
+      return requestMaintenance(
+        ctx,
+        await loadDatabase(ctx, fleetId, project, databaseId),
+        parseRequest(maintenanceInput, req.body),
+        req.orgId!,
+        req.userId!,
+      )
+    },
+  )
+
   const targets = '/fleets/:fleetId/projects/:project/backup-targets'
   app.get(
     targets,

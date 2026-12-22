@@ -102,6 +102,63 @@ export const databasesCommand = {
     const fleet = await requireFleet(
       typeof flags.fleet === 'string' ? flags.fleet : undefined,
     )
+    if (
+      ['maintenance', 'drill', 'rotate', 'migrations'].includes(action ?? '')
+    ) {
+      if (!project) throw new CliError('Provide a database name.', EXIT.usage)
+      const db = await findDatabase(fleet, project, flags)
+      const path = `${base(fleet, db.project)}/${db.id}/maintenance`
+      if (action === 'maintenance' || action === 'migrations') {
+        const { body } = await request<{ history: { action: string }[] }>(
+          'GET',
+          path,
+        )
+        console.log(
+          JSON.stringify(
+            action === 'migrations'
+              ? body.history.filter((e) =>
+                  e.action.startsWith('database.migration.'),
+                )
+              : body,
+            null,
+            2,
+          ),
+        )
+        return
+      }
+      if (action === 'rotate' && flags.confirm !== db.name)
+        throw new CliError(
+          'Confirm credential rotation with --confirm ' + db.name,
+          EXIT.usage,
+        )
+      if (
+        action === 'drill' &&
+        nameOrId &&
+        nameOrId !== 'off' &&
+        !/^(?:[1-9]|[1-8]\d|90)$/.test(nameOrId)
+      )
+        throw new CliError(
+          'Choose a drill interval of 1–90 days or off.',
+          EXIT.usage,
+        )
+      const { body } = await request('POST', path, {
+        body:
+          action === 'rotate'
+            ? { action, confirmation: flags.confirm }
+            : nameOrId
+              ? {
+                  action: 'schedule',
+                  days: nameOrId === 'off' ? null : Number(nameOrId),
+                }
+              : { action },
+      })
+      console.log(
+        flags.json
+          ? JSON.stringify(body)
+          : 'Request accepted. Check fleet db maintenance ' + db.name,
+      )
+      return
+    }
     if (action === 'retention') {
       if (!project)
         throw new CliError(

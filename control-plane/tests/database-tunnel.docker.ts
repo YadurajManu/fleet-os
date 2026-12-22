@@ -1,3 +1,6 @@
+import { storedCredentials } from '../src/databases/lifecycle.js'
+import { buildEnv } from '../src/secrets/store.js'
+import { maintenanceTick } from '../src/databases/maintenance.js'
 import { runReleaseMigrations } from '../src/databases/migrations.js'
 import { connectorSpec } from '../src/databases/connector.js'
 import { expireSnapshots } from '../src/databases/retention.js'
@@ -13,6 +16,7 @@ import {
   fleets,
   nodes,
   tenantDatabases,
+  databaseMaintenance,
   databaseCredentials,
   databaseBackups,
   databaseBackupSchedules,
@@ -232,14 +236,14 @@ test(
           'image',
           'inspect',
           '--format',
-          '{{.Id}}',
+          '{{index .RepoDigests 0}}',
           'fleet-db-build/postgres:17',
         ]),
         pooler: docker([
           'image',
           'inspect',
           '--format',
-          '{{.Id}}',
+          '{{index .RepoDigests 0}}',
           'fleet-db-build/pgbouncer:1',
         ]),
       },
@@ -313,17 +317,19 @@ test(
           id: nodeId,
           fleetId,
           name: 'database-node',
-          cpuCores: 2,
+          cpuCores: 6,
           ramMb: 4096,
           diskMb: 100000,
           agentTokenHash: createHash('sha256')
             .update(token + '-db')
             .digest('hex'),
           arch: process.arch,
+          buildCacheFreeBytes: 100 * 1024 ** 3,
           taskRun: true,
           platform,
           databaseCapabilities: [
             'database.migration.v1',
+            'database.maintenance.v1',
             'database.runtime.v1',
             'database.exec.v1',
             'database.redis-restore.v1',
@@ -335,6 +341,7 @@ test(
           fleetId,
           project: identity.project,
           name: 'tunnel',
+          images: { primary: image },
           engine: 'redis',
           version: '7',
           mode: 'durable',
@@ -720,6 +727,56 @@ test(
             .where(eq(services.id, migrator!.id))
           t.diagnostic(
             'release tasks ran on the PostgreSQL network with verified WAL checkpoints and failed closed on exit 7',
+          )
+          const maintenanceUrl = backupUrl.replace('/backups', '/maintenance')
+          const maintain = async (
+            url: string,
+            payload: Record<string, unknown>,
+          ) => {
+            const response = await api!.inject({
+              method: 'POST',
+              url,
+              headers,
+              payload,
+            })
+            assert.equal(response.statusCode, 200, response.body)
+            await maintenanceTick(workerContext, new AbortController().signal)
+            await maintenanceTick(workerContext, new AbortController().signal)
+            const status = await api!.inject({ method: 'GET', url, headers })
+            assert.equal(status.statusCode, 200, status.body)
+            assert.ok(!status.body.includes('fleet_owner'))
+            return status.json()
+          }
+          await workerContext.db
+            .update(databaseBackupTargets)
+            .set({ endpoint: 'http://minio:9000' })
+            .where(eq(databaseBackupTargets.id, targetId))
+          const drillSchedule = await maintain(maintenanceUrl, {
+            action: 'schedule',
+            days: 7,
+          })
+          assert.equal(drillSchedule.intervalDays, 7)
+          await workerContext.db
+            .update(databaseMaintenance)
+            .set({ nextDrillAt: new Date(Date.now() - 1) })
+            .where(eq(databaseMaintenance.databaseId, postgresId))
+          await maintenanceTick(workerContext, new AbortController().signal)
+          const drill = (
+            await api.inject({ method: 'GET', url: maintenanceUrl, headers })
+          ).json()
+          assert.ok(
+            new Date(drill.nextDrillAt).getTime() > Date.now() + 6 * 86400000,
+          )
+          assert.ok(
+            drill.history.some((e: { exitCode: number }) => e.exitCode === 7),
+          )
+          assert.equal(drill.drillStatus, 'succeeded', JSON.stringify(drill))
+          await workerContext.db
+            .update(databaseBackupTargets)
+            .set({ endpoint })
+            .where(eq(databaseBackupTargets.id, targetId))
+          t.diagnostic(
+            'disposable PostgreSQL restore and integrity check passed',
           )
           sourceSql('CREATE TABLE before_cutoff(id int)')
           const cutoff = sourceSql(
@@ -1625,6 +1682,118 @@ test(
             ]),
             'restored-from-verified-backup',
           )
+          const redisMaintenance =
+            redisRestoreUrl.split('/backups/')[0] + '/maintenance'
+          const redisDrill = await maintain(redisMaintenance, {
+            action: 'drill',
+          })
+          assert.equal(
+            redisDrill.drillStatus,
+            'succeeded',
+            JSON.stringify(redisDrill),
+          )
+          for (let turn = 0; turn < 2; turn++) {
+            const result = await maintain(
+              redisMaintenance.replace(id, redisRestoreTargetId),
+              { action: 'rotate', confirmation: 'tunnel-redis-restore' },
+            )
+            assert.equal(
+              result.rotationStatus,
+              'succeeded',
+              JSON.stringify(result),
+            )
+          }
+          const [consumer] = await workerContext.db
+            .insert(services)
+            .values({
+              fleetId,
+              project: identity.project,
+              name: 'rotate-consumer',
+              image: 'postgres:16-alpine',
+            })
+            .returning()
+          const linkedForRotation = await api.inject({
+            method: 'POST',
+            url: linksUrl,
+            headers,
+            payload: { serviceId: consumer!.id },
+          })
+          assert.ok(linkedForRotation.statusCode < 300, linkedForRotation.body)
+          const [original] = await workerContext.db
+            .insert(deployments)
+            .values({
+              serviceId: consumer!.id,
+              status: 'running',
+              nodeId,
+              imageTags: ['postgres:16-alpine'],
+            })
+            .returning()
+          const rotation = await maintain(maintenanceUrl, {
+            action: 'rotate',
+            confirmation: 'tunnel-postgres',
+          })
+          assert.equal(
+            rotation.rotationStatus,
+            'rolling',
+            JSON.stringify(rotation),
+          )
+          assert.equal(
+            sourceSql(
+              "SELECT rolcanlogin FROM pg_roles WHERE rolname='fleet_app'",
+            ),
+            't',
+          )
+          const [refreshed] = await workerContext.db
+            .select()
+            .from(services)
+            .where(eq(services.id, consumer!.id))
+          const resolved = await buildEnv(workerContext, fleetId, refreshed!)
+          assert.ok(
+            resolved.env.DIRECT_URL?.startsWith('postgresql://fleet_app_alt:'),
+          )
+          const [replacement] = await workerContext.db
+            .select()
+            .from(deployments)
+            .where(
+              and(
+                eq(deployments.serviceId, consumer!.id),
+                eq(deployments.status, 'deploying'),
+              ),
+            )
+          assert.ok(replacement)
+          await workerContext.db
+            .update(deployments)
+            .set({ status: 'superseded' })
+            .where(eq(deployments.id, original!.id))
+          await workerContext.db
+            .update(deployments)
+            .set({ status: 'running' })
+            .where(eq(deployments.id, replacement.id))
+          await maintenanceTick(workerContext, new AbortController().signal)
+          await workerContext.db
+            .delete(services)
+            .where(eq(services.id, consumer!.id))
+          assert.equal(
+            sourceSql(
+              "SELECT rolcanlogin FROM pg_roles WHERE rolname='fleet_app'",
+            ),
+            'f',
+          )
+          assert.equal(
+            (
+              await maintain(maintenanceUrl, {
+                action: 'rotate',
+                confirmation: 'tunnel-postgres',
+              })
+            ).rotationStatus,
+            'succeeded',
+          )
+          assert.equal(
+            sourceSql(
+              "SELECT rolcanlogin FROM pg_roles WHERE rolname='fleet_app'",
+            ),
+            't',
+          )
           t.diagnostic(
             'typed delete retained the Docker data volume and undelete recovered its rows',
           )
@@ -1678,15 +1847,38 @@ test(
           link!.id,
           remoteDb!,
         )!
-        const remote = new WebSocket(
-          apiUrl.replace(/^http:/, 'ws:') +
-            new URL(spec.url).pathname +
-            '/5432',
-          { headers: { Authorization: 'Bearer ' + spec.token } },
+        const openRemote = () =>
+          new WebSocket(
+            apiUrl.replace(/^http:/, 'ws:') +
+              new URL(spec.url).pathname +
+              '/5432',
+            { headers: { Authorization: 'Bearer ' + spec.token } },
+          )
+        const connectRemote = async () => {
+          const remote = openRemote()
+          await once(remote, 'open', { signal: AbortSignal.timeout(5000) })
+          remote.send(Buffer.from('0000000804d2162f', 'hex'))
+          assert.match((await once(remote, 'message'))[0].toString(), /^[NS]$/)
+          return remote
+        }
+        const full = await Promise.all(Array.from({ length: 8 }, connectRemote))
+        const overflow = openRemote()
+        const [code] = await once(overflow, 'close', {
+          signal: AbortSignal.timeout(7000),
+        })
+        assert.equal(code, 1013)
+        const dropped = Promise.all(
+          full.map((socket) =>
+            once(socket, 'close', { signal: AbortSignal.timeout(10000) }),
+          ),
         )
-        await once(remote, 'open')
-        remote.send(Buffer.from('0000000804d2162f', 'hex'))
-        assert.match((await once(remote, 'message'))[0].toString(), /^[NS]$/)
+        registry.close(nodeId)
+        await dropped
+        await until(() => registry.has(nodeId))
+        const remote = await connectRemote()
+        t.diagnostic(
+          'eight private sessions survived saturation, disconnect released all slots and a new PostgreSQL connection succeeded',
+        )
         await workerContext.db
           .delete(databaseLinks)
           .where(eq(databaseLinks.id, link!.id))
@@ -1998,11 +2190,33 @@ test(
             .toString()
             .includes(`127.0.0.1:${postgresPort}`),
         )
+        const currentLogin = (await storedCredentials(workerContext, remoteDb!))
+          .app
+        if (process.env.FLEET_DB_BACKUP_TEST === '1') {
+          const stale = postgresClient({
+            host: '127.0.0.1',
+            port: postgresPort,
+            username: postgresCredentials.app.username,
+            password: postgresCredentials.app.password,
+            database: 'tunnel_postgres',
+            max: 1,
+          })
+          try {
+            await assert.rejects(async () => {
+              await stale`SELECT 1`
+            }, /password authentication failed/)
+          } finally {
+            await stale.end()
+          }
+          t.diagnostic(
+            'rotated PostgreSQL login rejected the original password',
+          )
+        }
         const psql = postgresClient({
           host: '127.0.0.1',
           port: postgresPort,
-          username: postgresCredentials.app.username,
-          password: postgresCredentials.app.password,
+          username: currentLogin.username,
+          password: currentLogin.password,
           database: 'tunnel_postgres',
           max: 1,
         })

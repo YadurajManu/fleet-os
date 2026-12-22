@@ -924,6 +924,19 @@ export const databaseCredentials = pgTable('database_credentials', {
   check('database_credentials_role_check', sql`${t.role} in ('owner', 'app', 'readonly')`),
 ])
 
+export const databaseMaintenance = pgTable('database_maintenance', {
+  databaseId: uuid('database_id').primaryKey().references(() => tenantDatabases.id, { onDelete: 'cascade' }),
+  intervalDays: integer('interval_days'),
+  nextDrillAt: timestamp('next_drill_at', { withTimezone: true }),
+  drillId: uuid('drill_id'),
+  drillStatus: text('drill_status'),
+  drillAt: timestamp('drill_at', { withTimezone: true }),
+  backupId: uuid('backup_id'),
+  rotation: jsonb('rotation').$type<SealedSecret>(),
+  rotationStatus: text('rotation_status'),
+  rotatedAt: timestamp('rotated_at', { withTimezone: true }),
+})
+
 export const databaseLinks = pgTable('database_links', {
   id: uuid('id').primaryKey().defaultRandom(),
   databaseId: uuid('database_id').notNull().references(() => tenantDatabases.id, { onDelete: 'cascade' }),

@@ -664,3 +664,39 @@ func (c *Client) RemoveDatabaseContainer(ctx context.Context, spec DatabaseConta
 	}
 	return c.removeDatabaseConfigVolume(ctx, spec.Volume+"-"+role+"-config", identity, role)
 }
+
+// Update only the access file on the owned configuration volume. The existing
+// server keeps its data volume and connections throughout the reload.
+func (c *Client) reloadAccess(ctx context.Context, s DatabaseContainerSpec) error {
+	role := s.Container.Role
+	path := "/etc/fleet/users.txt"
+	if role == "database" {
+		path = "/etc/fleet/users.acl"
+	}
+	if s.Volume != "fleet-db-"+s.Identity.ID+"-data" || len(s.Container.Files) != 1 || s.Container.Files[0].Path != path || !s.Container.Files[0].Secret {
+		return databaseFailure("access file validation")
+	}
+	state, err := c.Inspect(ctx, DatabaseContainerName(s.Identity.ID, role))
+	if err != nil || !state.Running || !ownedDatabase(state.Labels, s.Identity, role, true) || state.Image != s.Container.Image {
+		return databaseFailure("access ownership validation")
+	}
+	hash := state.Labels[databaseConfigLabel]
+	if !regexp.MustCompile("^[0-9a-f]{64}$").MatchString(hash) {
+		return databaseFailure("access volume identity")
+	}
+	vol := s.Volume + "-" + role + "-config-" + hash[:12]
+	if err := c.ensureDatabaseVolume(ctx, vol, s.Identity, "config-"+role, false); err != nil {
+		return err
+	}
+	archive, err := databaseFiles(s.Container.Files)
+	if err != nil {
+		return err
+	}
+	if err = c.installDatabaseFiles(ctx, s, vol, archive); err != nil {
+		return err
+	}
+	if role == "pooler" {
+		return c.do(ctx, "POST", "/"+c.api(ctx)+"/containers/"+state.ID+"/kill?signal=SIGHUP", nil, nil)
+	}
+	return nil
+}

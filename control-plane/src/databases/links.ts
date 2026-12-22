@@ -48,7 +48,7 @@ function openCredentials(
   return values
 }
 
-function linkEnvKeys(
+export function linkEnvKeys(
   database: typeof tenantDatabases.$inferSelect,
   role: 'app' | 'readonly',
   credentials: EngineCredentials,
@@ -82,7 +82,7 @@ function linkEnvKeys(
             plugin.connection(options, role),
           [prefix ? `${prefix}_DIRECT_URL` : 'DIRECT_URL']: plugin.connection(
             options,
-            'owner',
+            role,
             true,
           ),
         }
@@ -170,16 +170,6 @@ export async function linkDatabase(
     )
   if (!service) throw ApiError.notFound('Project service')
 
-  const credentialRows = await ctx.db
-    .select()
-    .from(databaseCredentials)
-    .where(
-      and(
-        eq(databaseCredentials.databaseId, database.id),
-        eq(databaseCredentials.generation, database.generation),
-      ),
-    )
-  const credentials = openCredentials(ctx, credentialRows)
   const link = await ctx.db.transaction(async (tx) => {
     const [lockedService] = await tx
       .select()
@@ -210,6 +200,16 @@ export async function linkDatabase(
         'The database changed while the link was being created. Refresh and retry.',
       )
 
+    const credentialRows = await tx
+      .select()
+      .from(databaseCredentials)
+      .where(
+        and(
+          eq(databaseCredentials.databaseId, database.id),
+          eq(databaseCredentials.generation, database.generation),
+        ),
+      )
+    const credentials = openCredentials(ctx, credentialRows)
     const existing = await tx
       .select({ id: databaseLinks.id })
       .from(databaseLinks)

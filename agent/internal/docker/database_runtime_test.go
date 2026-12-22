@@ -163,3 +163,12 @@ func TestRedisRestoreWaitsForInitialAOF(t *testing.T) {
 		t.Fatal("accepted missing persistence information")
 	}
 }
+
+func TestDiscardDrillRejectsPermanentDatabase(t *testing.T) {
+	runtime, op := runtimeFixture(t)
+	seedReceipt(t, runtime, op, "running")
+	op.Action = "discard-drill"
+	if _, err := runtime.Apply(t.Context(), op); err == nil || DatabaseOperationErrorCode(err) != "operation_only_disposable_restore_drills_can_be_removed" {
+		t.Fatalf("discard of a permanent database was not fenced: %v", err)
+	}
+}

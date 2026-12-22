@@ -1,3 +1,4 @@
+import { maintenanceTick } from './maintenance.js'
 import { expireSnapshots } from './retention.js'
 import type { FastifyBaseLogger } from 'fastify'
 import { and, asc, eq, lte, ne, isNull, isNotNull, gt } from 'drizzle-orm'
@@ -113,6 +114,8 @@ export class DatabaseWorker {
   private controller = new AbortController()
   private timer: NodeJS.Timeout | undefined
   private active: Promise<boolean> | undefined
+  private maintenance?: Promise<void>
+  private nextMaintenance = 0
   private nextBackupScan = 0
   private scheduleCursor?: string
   private logger?: Pick<FastifyBaseLogger, 'warn'>
@@ -125,6 +128,14 @@ export class DatabaseWorker {
     if (this.timer) return
     this.logger = log
     this.timer = setInterval(() => {
+      if (!this.maintenance && Date.now() >= this.nextMaintenance) {
+        this.nextMaintenance = Date.now() + 5000
+        this.maintenance = maintenanceTick(this.ctx, this.controller.signal)
+          .catch(() => log.warn('Database maintenance scan interrupted.'))
+          .finally(() => {
+            this.maintenance = undefined
+          })
+      }
       void this.tick().catch(() => {
         log.warn('Database worker could not claim pending work; will retry.')
       })
@@ -135,6 +146,7 @@ export class DatabaseWorker {
     clearInterval(this.timer)
     this.controller.abort()
     await this.active?.catch(() => {})
+    await this.maintenance
     this.tunnel.close()
   }
   tick(): Promise<boolean> {

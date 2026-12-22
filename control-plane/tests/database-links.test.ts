@@ -1,7 +1,8 @@
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { repairOwnerLinks } from '../src/databases/access.js'
+import { and, eq } from 'drizzle-orm'
 import {
   createContext,
   closeContext,
@@ -171,9 +172,25 @@ test('links inject encrypted role URLs, report redeploy, reject duplicates, and 
   )
   assert.match(
     resolved.env.DIRECT_URL!,
-    new RegExp(`fleet_owner:${password}@primary\\.fleet\\.internal`),
+    /fleet_app:[A-Za-z0-9_-]+@primary\.fleet\.internal/,
   )
   assert.equal(JSON.stringify(service!.env).includes(password), false)
+  await ctx.db
+    .update(secrets)
+    .set({
+      encryptedValue: sealSecret(
+        'postgresql://fleet_owner:' +
+          password +
+          '@primary.fleet.internal:5432/primary',
+        ctx.config.SECRETS_MASTER_KEY,
+      ),
+    })
+    .where(and(eq(secrets.serviceId, serviceId), eq(secrets.key, 'DIRECT_URL')))
+  await repairOwnerLinks(ctx)
+  await repairOwnerLinks(ctx)
+  const repaired = await buildEnv(ctx, fleetId, service!)
+  assert.equal(repaired.env.DIRECT_URL, resolved.env.DIRECT_URL)
+  assert.ok(!JSON.stringify(repaired.env).includes(password))
 
   const [secret] = await ctx.db
     .select()
@@ -311,6 +328,19 @@ test('project link routes enforce authentication and hide connection values', as
   })
   assert.equal(linked.statusCode, 200, linked.body)
   assert.equal(linked.json().link.role, 'readonly')
+  const [svc] = await ctx.db
+    .select()
+    .from(services)
+    .where(eq(services.id, serviceId))
+  const environment = await buildEnv(ctx, fleetId, svc!)
+  assert.ok(
+    Object.entries(environment.env).some(
+      ([key, value]) =>
+        key.endsWith('DIRECT_URL') &&
+        value.startsWith('postgresql://fleet_readonly:'),
+    ),
+  )
+  assert.ok(!JSON.stringify(environment.env).includes('fleet_owner'))
   assert.equal(linked.body.includes(password), false)
 
   const listed = await app.inject({

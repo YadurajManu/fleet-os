@@ -99,7 +99,7 @@ func FromDockerInfo(body []byte) (EngineReport, string, error) {
 	}
 	databaseCapabilities := []string(nil)
 	if p == "linux/arm64" || p == "linux/amd64" {
-		databaseCapabilities = []string{"database.runtime.v1", "database.tcp.v1", "database.exec.v1", "database.redis-restore.v1", "database.postgres-time.v1", "database.connector.v1", "database.migration.v1"}
+		databaseCapabilities = []string{"database.runtime.v1", "database.tcp.v1", "database.exec.v1", "database.redis-restore.v1", "database.postgres-time.v1", "database.connector.v1", "database.migration.v1", "database.maintenance.v1"}
 	}
 	return EngineReport{DatabaseCapabilities: databaseCapabilities, BuildCPUMillis: true, TaskRun: true, BuildTargets: true, BuildDiskBytes: 20 << 30, Platform: p, Variant: variant, EngineKind: kind, EffectiveCPU: info.NCPU, EffectiveMemBytes: info.MemTotal, Platforms: []string{p}, MaxConcurrentBuilds: 1}, arch, nil
 }

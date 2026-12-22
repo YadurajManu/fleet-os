@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { AppContext } from '../api/context.js'
 import { ApiError } from '../api/errors.js'
 import {
+  databaseMaintenance,
   databaseOperationEvents as events,
   databaseOperations as operations,
   tenantDatabases,
@@ -145,6 +146,27 @@ export async function enqueueDatabaseOperation(
         status === 'restoring'
           ? 'Start the target database and wait until it is running before restoring.'
           : 'Wait for the database to finish its current lifecycle transition before deleting it.',
+      )
+    const advisory = await tx.execute(
+      sql`select pg_try_advisory_xact_lock(hashtextextended(${database.id},0)) as acquired`,
+    )
+    if (!advisory[0]?.acquired)
+      throw ApiError.conflict(
+        'database_busy',
+        'Migration or maintenance is in progress.',
+      )
+    const [maintenance] = await tx
+      .select()
+      .from(databaseMaintenance)
+      .where(eq(databaseMaintenance.databaseId, database.id))
+    if (
+      maintenance?.rotation ||
+      maintenance?.drillId ||
+      maintenance?.rotationStatus === 'queued'
+    )
+      throw ApiError.conflict(
+        'database_busy',
+        'Finish database maintenance before changing the database.',
       )
     const [busy] = await tx
       .select({ id: operations.id })

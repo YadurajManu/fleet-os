@@ -20,7 +20,16 @@ export type DatabaseOperation = {
   registryAuth?: string
   reserveBytes?: number
   id: string
-  action: 'provision' | 'start' | 'stop' | 'restart' | 'delete' | 'restore'
+  disposable?: boolean
+  action:
+    | 'discard-drill'
+    | 'reload-access'
+    | 'provision'
+    | 'start'
+    | 'stop'
+    | 'restart'
+    | 'delete'
+    | 'restore'
   identity: DatabaseIdentity
   containers?: Array<{
     initialize: boolean
@@ -56,6 +65,8 @@ const receipt = z.object({
   identity,
   operationId: z.string().uuid(),
   action: z.enum([
+    'discard-drill',
+    'reload-access',
     'provision',
     'start',
     'stop',

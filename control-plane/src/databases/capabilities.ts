@@ -11,6 +11,7 @@ export const DATABASE_CAPABILITIES = [
   'database.metrics.v1',
   'database.connector.v1',
   'database.migration.v1',
+  'database.maintenance.v1',
 ] as const
 
 export const databaseCapabilities = z

@@ -6,6 +6,7 @@ import { buildServer } from './server.js'
 import { startSweeper } from './heartbeat/sweeper.js'
 import { startJanitor } from './janitor.js'
 import { dispatchEvent } from './alerting/dispatch.js'
+import { repairOwnerLinks } from './databases/access.js'
 import { DatabaseWorker } from './databases/worker.js'
 import { startIngress } from './ingress/proxy.js'
 
@@ -19,6 +20,7 @@ const app = await buildServer(ctx)
 // starting at once is safe.
 try {
   await migrate(ctx.db, { migrationsFolder: config.MIGRATIONS_DIR })
+  await repairOwnerLinks(ctx)
   app.log.info({ dir: config.MIGRATIONS_DIR }, 'database migrations applied')
 } catch (err) {
   app.log.fatal({ err }, 'could not migrate the database — refusing to start')

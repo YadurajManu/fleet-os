@@ -151,7 +151,7 @@ const postgresMetrics = z.object({
     .optional(),
 })
 const credential = z.object({
-  username: z.string().regex(/^fleet_(owner|app|readonly)$/),
+  username: z.string().regex(/^fleet_(owner|(?:app|readonly)(?:_alt)?)$/),
   password: z.string().regex(/^[A-Za-z0-9_-]{43,128}$/),
 })
 const optionsSchema = z.object({
@@ -182,7 +182,13 @@ function validate(options: EngineOptions, engine: DatabaseEnginePlugin) {
   )
     fail('Unsupported engine version, identity, credentials or unpinned image.')
   for (const role of ['owner', 'app', 'readonly'] as const)
-    if (options.credentials[role].username !== `fleet_${role}`)
+    if (
+      options.credentials[role].username !== `fleet_${role}` &&
+      !(
+        role !== 'owner' &&
+        options.credentials[role].username === `fleet_${role}_alt`
+      )
+    )
       fail('Role credentials do not match the selected role.')
   if (
     engine.engine === 'postgres'

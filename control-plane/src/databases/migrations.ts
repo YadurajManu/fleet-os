@@ -18,6 +18,7 @@ import { openSecret } from '../lib/crypto.js'
 import { recordAudit } from '../lib/audit.js'
 import { reserveTask } from '../scheduler/tasks.js'
 import { buildEnv } from '../secrets/store.js'
+import { storedCredentials } from './lifecycle.js'
 import { getDatabaseWalCoverage } from './backups.js'
 import { projectDatabaseNetwork } from './engines.js'
 import { DatabaseTunnel } from './tunnel.js'
@@ -221,16 +222,33 @@ export async function runReleaseMigrations(
       throw new Error(
         'Migration image must support the database node platform.',
       )
-    const { env, missing } = await buildEnv(ctx, service.fleetId, service)
-    const direct =
-      env[
-        Object.keys(link.envKeys).find((k) => /(^|_)DIRECT_URL$/.test(k)) ?? ''
-      ]
-    if (
-      missing.length ||
-      !direct ||
-      new URL(direct).hostname !== db.name + '.fleet.internal'
+    const [currentService] = await ctx.db
+      .select()
+      .from(services)
+      .where(
+        and(
+          eq(services.id, service.id),
+          eq(services.fleetId, db.fleetId),
+          eq(services.project, db.project),
+        ),
+      )
+    if (!currentService) throw new Error('Migration service unavailable.')
+    const { env, missing } = await buildEnv(
+      ctx,
+      service.fleetId,
+      currentService,
     )
+    const credentials = await storedCredentials(ctx, db)
+    const url = new URL(
+      'postgresql://' +
+        db.name +
+        '.fleet.internal:5432/' +
+        db.name.replaceAll('-', '_'),
+    )
+    url.username = credentials.owner.username
+    url.password = credentials.owner.password
+    const direct = url.toString()
+    if (missing.length || !direct)
       throw new Error('Migration secrets unavailable.')
     const cpu = Math.max(10, Math.ceil(Number(service.requestCpu) * 1000))
     const memory = Math.max(service.requestRamMb, 6) * 1048576
@@ -268,7 +286,9 @@ export async function runReleaseMigrations(
         throw new Error('Another migration is running for ' + db.name + '.')
       const point =
         'fleet_' + z.string().uuid().parse(deployment).replaceAll('-', '')
-      const backupId = await migrationCheckpoint(ctx, db, point)
+      const started = Date.now()
+      let backupId: string | undefined
+      let exitCode: number | undefined
       if (!(await pending()))
         throw new Error('Migration cancelled or link changed.')
       const audit = (action: string) =>
@@ -284,9 +304,20 @@ export async function runReleaseMigrations(
             backupId,
             point,
             tool: plan.tool,
+            elapsedMs: Date.now() - started,
+            exitCode,
           },
         })
-      await audit('database.migration.started')
+      await audit('database.migration.checkpoint')
+      try {
+        backupId = await migrationCheckpoint(ctx, db, point)
+        if (!(await pending()))
+          throw new Error('Migration cancelled or link changed.')
+      } catch (error) {
+        await audit('database.migration.checkpoint_failed')
+        throw error
+      }
+      await audit('database.migration.reserving')
       const reservation = await reserveTask(
         ctx,
         service.fleetId,
@@ -294,7 +325,10 @@ export async function runReleaseMigrations(
         cpu / 1000,
         memory,
         plan.timeoutMs,
-      )
+      ).catch(async (err) => {
+        await audit('database.migration.capacity_failed')
+        throw err
+      })
       const abort = new AbortController()
       const timer = setInterval(() => {
         void pending()
@@ -304,6 +338,7 @@ export async function runReleaseMigrations(
           .catch(() => abort.abort())
       }, 3000)
       try {
+        await audit('database.migration.started')
         const result = await ctx.tunnels.runTask(
           nodeId,
           {
@@ -323,6 +358,7 @@ export async function runReleaseMigrations(
           },
           abort.signal,
         )
+        exitCode = result.exitCode
         if (
           result.cleanupComplete === true ||
           (!result.error && result.cleanupComplete !== false)
