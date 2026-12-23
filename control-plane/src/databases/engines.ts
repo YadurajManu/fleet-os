@@ -1,3 +1,8 @@
+import {
+  postgresReplication,
+  redisReplication,
+  replicationSample,
+} from './replication.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { ApiError } from '../api/errors.js'
@@ -108,6 +113,7 @@ const image = z
   .regex(/^(?:sha256:[a-f0-9]{64}|[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64})$/)
 const metricNumber = z.number().nonnegative()
 const postgresMetrics = z.object({
+  replication: replicationSample.optional(),
   connections: z
     .object({ active: metricNumber, idle: metricNumber, max: metricNumber })
     .optional(),
@@ -501,7 +507,7 @@ export const postgresEngine: DatabaseEnginePlugin = {
   },
   metrics(options) {
     validate(options, this)
-    const query = `SELECT json_build_object('connections', (SELECT json_build_object('active', count(*) FILTER (WHERE state = 'active'), 'idle', count(*) FILTER (WHERE state = 'idle'), 'max', current_setting('max_connections')::int) FROM pg_stat_activity WHERE datname = current_database()), 'transactions', xact_commit + xact_rollback, 'cache_hits', blks_hit, 'disk_reads', blks_read, 'size_bytes', pg_database_size(current_database()), 'tables', (SELECT coalesce(json_agg(t), '[]') FROM (SELECT schemaname, relname, pg_total_relation_size(relid) AS size_bytes FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 20) t), 'slow', (SELECT coalesce(json_agg(q), '[]') FROM (SELECT queryid::text, calls, total_exec_time, mean_exec_time, rows FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY total_exec_time DESC LIMIT 20) q), 'blocked', (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0), 'archiver', (SELECT row_to_json(a) FROM pg_stat_archiver a)) FROM pg_stat_database WHERE datname = current_database()`
+    const query = `SELECT json_build_object('replication', ${postgresReplication}, 'connections', (SELECT json_build_object('active', count(*) FILTER (WHERE state = 'active'), 'idle', count(*) FILTER (WHERE state = 'idle'), 'max', current_setting('max_connections')::int) FROM pg_stat_activity WHERE datname = current_database()), 'transactions', xact_commit + xact_rollback, 'cache_hits', blks_hit, 'disk_reads', blks_read, 'size_bytes', pg_database_size(current_database()), 'tables', (SELECT coalesce(json_agg(t), '[]') FROM (SELECT schemaname, relname, pg_total_relation_size(relid) AS size_bytes FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 20) t), 'slow', (SELECT coalesce(json_agg(q), '[]') FROM (SELECT queryid::text, calls, total_exec_time, mean_exec_time, rows FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY total_exec_time DESC LIMIT 20) q), 'blocked', (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0), 'archiver', (SELECT row_to_json(a) FROM pg_stat_archiver a)) FROM pg_stat_database WHERE datname = current_database()`
     return pgCommand(options, [
       'psql',
       '-X',
@@ -670,6 +676,8 @@ export const redisEngine: DatabaseEnginePlugin = {
         }
       }
     }
+    const replication = redisReplication(output)
+    if (replication) values.replication = replication
     if (!Object.keys(values).length)
       fail('Engine returned no supported Redis metrics.')
     return values

@@ -108,7 +108,7 @@ V2 starts only after the V1 gate is verified and its unmerged PR is open; branch
 
 | V2 area | Status | Missing proof |
 | --- | --- | --- |
-| Replicas and lag | not started | Real replication/bootstrap tests. |
+| Replicas and lag | in progress | Live lag, alerts and reconnect verified with `cd control-plane && node --test --import tsx tests/database-replication.docker.ts` using the maintained PostgreSQL 17 and Redis 7 images. Managed provisioning and read endpoints remain open. |
 | Manual promotion, fencing, safe rejoin | not started | Promotion/rejoin/fencing E2E. |
 | Opt-in automatic failover | not started | Crash/partition/control-plane restart chaos tests. |
 | Branches and TTL/preview lifecycle | not started | Isolation and cleanup E2E. |

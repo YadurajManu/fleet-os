@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.0 — prepared, unpublished
+
+- Added `fleet db replication <database> [--json]` for current PostgreSQL and Redis streaming status and downstream byte lag.
+
 ## 0.29.0 — prepared, unpublished
 
 - Added live engine metrics, statement timing, backup alerts, scheduled snapshot retention and WAL coverage checks.

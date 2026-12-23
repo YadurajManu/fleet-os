@@ -94,6 +94,7 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
       ['db exec <database>', 'Run a Redis command or Postgres SQL through the private tunnel'],
       ['db targets <project>', 'List project backup targets without revealing credentials'],
       ['db retention <database> [DAYS|off]', 'Inspect or set scheduled snapshot retention with --confirm NAME'],
+      ['db replication <database>', 'Show replication role, streaming status and lag'],
       ['db metrics <database>', 'Read current engine statistics'],
       ['db slow <database>', 'Show PostgreSQL statement timings by query ID'],
       ['db alerts <database>', 'Check engine and backup alerts'],

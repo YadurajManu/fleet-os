@@ -249,6 +249,7 @@ try {
         'tsx',
         'tests/database-engines.docker.ts',
         'tests/database-plugins.docker.ts',
+        'tests/database-replication.docker.ts',
         'tests/database-registry.docker.ts',
       ],
       { cwd: resolve(root, 'control-plane'), env },

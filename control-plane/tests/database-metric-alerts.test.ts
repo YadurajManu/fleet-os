@@ -37,3 +37,56 @@ test('Redis unlimited memory is not pressure, persistence errors are actionable'
     2,
   )
 })
+
+import { redisEngine, postgresEngine } from '../src/databases/engines.js'
+
+test('Redis uses exact offsets, reports worst lag and omits peer identities', () => {
+  const metrics = redisEngine.parseMetrics(
+    [
+      'role:master',
+      'connected_slaves:2',
+      'master_repl_offset:9007199271518209',
+      'slave0:ip=hidden,port=6379,state=online,offset=9007199271518208,lag=1',
+      'slave1:ip=hidden,port=6380,state=online,offset=9007199254740993,lag=0',
+    ].join('\r\n'),
+  )
+  assert.deepEqual(metrics.replication, {
+    role: 'primary',
+    upstream: null,
+    downstream: 2,
+    streaming: 2,
+    maxLagBytes: 16777216,
+  })
+  assert.match(metricAlerts(metrics, 0).join(), /16 MiB/)
+  assert.ok(!JSON.stringify(metrics).includes('hidden'))
+})
+test('Redis partial samples and full sync never imply zero lag', () => {
+  const metrics = redisEngine.parseMetrics(
+    'role:slave\nmaster_link_status:down\nmaster_sync_in_progress:1\nconnected_slaves:1\nslave0:state=wait_bgsave,offset=0',
+  )
+  assert.deepEqual(metrics.replication, {
+    role: 'replica',
+    upstream: 'syncing',
+    downstream: 1,
+    streaming: 0,
+    maxLagBytes: null,
+  })
+  assert.equal(metricAlerts(metrics, 0).length, 3)
+})
+test('Postgres strips extra fields and flags inactive physical slots', () => {
+  const metrics = postgresEngine.parseMetrics(
+    JSON.stringify({
+      replication: {
+        role: 'primary',
+        upstream: null,
+        downstream: 0,
+        streaming: 0,
+        maxLagBytes: null,
+        inactiveSlots: 1,
+        conninfo: 'hidden',
+      },
+    }),
+  )
+  assert.ok(!JSON.stringify(metrics).includes('hidden'))
+  assert.match(metricAlerts(metrics, 0).join(), /slots/)
+})

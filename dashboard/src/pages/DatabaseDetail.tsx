@@ -1263,6 +1263,15 @@ type MetricSample = {
   sampledAt: string
   alerts: string[]
   metrics: {
+    replication?: {
+      role: 'primary' | 'replica'
+      upstream: string | null
+      streaming: number
+      downstream: number
+      maxLagBytes: number | null
+      inactiveSlots?: number
+      retainedWalBytes?: number | null
+    }
     connections?: { active: number; idle: number; max: number }
     size_bytes?: number
     blocked?: number
@@ -1287,6 +1296,7 @@ function MetricsPanel({ path }: { path: string }) {
     60000,
   )
   const m = data?.metrics
+  const replication = m?.replication
   const memory = (value?: number) =>
     value === undefined ? '—' : (value / 1048576).toFixed(1) + ' MiB'
   const stats = m?.connections
@@ -1336,6 +1346,36 @@ function MetricsPanel({ path }: { path: string }) {
               </div>
             ))}
           </dl>
+        )}
+        {replication && (
+          <section className="space-y-2 border-t border-[var(--color-border)] pt-4">
+            <h3 className="text-sm font-medium">
+              Replication · {replication.role}
+            </h3>
+            <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+              {replication.upstream && (
+                <span>Upstream {replication.upstream}</span>
+              )}
+              <span>
+                {replication.streaming} of {replication.downstream} downstream
+                replicas streaming
+              </span>
+              {replication.downstream > 0 && (
+                <span>
+                  Largest lag{' '}
+                  {replication.maxLagBytes === null
+                    ? 'unknown'
+                    : replication.maxLagBytes.toLocaleString() + ' bytes'}
+                </span>
+              )}
+              {replication.inactiveSlots !== undefined && (
+                <span>Inactive slots {replication.inactiveSlots}</span>
+              )}
+              {replication.retainedWalBytes != null && (
+                <span>Retained WAL {memory(replication.retainedWalBytes)}</span>
+              )}
+            </div>
+          </section>
         )}
         {!!m?.slow?.length && (
           <details>

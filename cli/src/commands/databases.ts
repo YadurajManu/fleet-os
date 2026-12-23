@@ -210,7 +210,12 @@ export const databasesCommand = {
             : 'Automatic expiration disabled.',
       )
     }
-    if (action === 'metrics' || action === 'slow' || action === 'alerts') {
+    if (
+      action === 'replication' ||
+      action === 'metrics' ||
+      action === 'slow' ||
+      action === 'alerts'
+    ) {
       if (!project) throw new CliError('Choose a database.', EXIT.usage)
       const db = await findDatabase(fleet, project, flags)
       if (action === 'slow' && db.engine !== 'postgres')
@@ -221,6 +226,29 @@ export const databasesCommand = {
         metrics: Record<string, unknown>
         alerts: string[]
       }>('GET', path + '/metrics')
+      if (action === 'replication') {
+        const sample = body.metrics.replication as
+          Record<string, unknown> | undefined
+        if (!sample) throw new CliError('Replication metrics are unavailable.')
+        if (flags.json)
+          return console.log(
+            JSON.stringify(
+              { sampledAt: body.sampledAt, replication: sample },
+              null,
+              2,
+            ),
+          )
+        console.log('Sampled ' + body.sampledAt)
+        return console.log(
+          table(
+            ['Replication', 'Value'],
+            Object.entries(sample).map(([key, value]) => [
+              key,
+              String(value ?? '—'),
+            ]),
+          ),
+        )
+      }
       if (action === 'alerts') {
         const backups = await request<{ health: { alerts: string[] } }>(
           'GET',
@@ -1078,7 +1106,7 @@ export const databasesCommand = {
       return
     }
     throw new CliError(
-      'usage: fleet db list|metrics|alerts|slow|create|start|stop|restart|delete|restore-deleted|link|unlink|connect|exec|shell|import|targets|target|backup|backups|backup-health|retention|wal-coverage|restore|dump …',
+      'usage: fleet db list|metrics|replication|alerts|slow|create|start|stop|restart|delete|restore-deleted|link|unlink|connect|exec|shell|import|targets|target|backup|backups|backup-health|retention|wal-coverage|restore|dump …',
       EXIT.usage,
     )
   },

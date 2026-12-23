@@ -1,3 +1,4 @@
+import { replicationAlerts } from './replication.js'
 import type { AppContext } from '../api/context.js'
 import { ApiError } from '../api/errors.js'
 import type { tenantDatabases } from '../db/schema.js'
@@ -6,7 +7,7 @@ import { storedCredentials } from './lifecycle.js'
 import type { DatabaseTunnel } from './tunnel.js'
 
 export function metricAlerts(metrics: Record<string, unknown>, diskMb: number) {
-  const alerts: string[] = []
+  const alerts = replicationAlerts(metrics.replication)
   const connections = metrics.connections as
     { active: number; idle: number; max: number } | undefined
   if (

@@ -4,6 +4,7 @@ The dashboard samples active databases once a minute while the detail page is op
 
 ```sh
 fleet db metrics primary --json
+fleet db replication primary --json
 fleet db slow primary
 fleet db alerts primary
 fleet db backup-health primary
@@ -12,6 +13,10 @@ fleet db wal-coverage primary BACKUP_ID
 ```
 
 The slow statement report uses PostgreSQL query IDs, calls and timing. It excludes SQL text. Alerts cover lock waits, archive failures, Redis persistence errors, and pressure at 90% of connection, memory or database size limits. Database size excludes other filesystem users. A failed sample means availability is unknown. Alerts and backup-health return a nonzero exit code when attention is needed.
+
+The replication panel and `fleet db replication` show the current role, upstream receiver state and downstream streaming count. The largest downstream gap compares the local WAL position with PostgreSQL replay positions or the Redis replication offset with acknowledged offsets. A missing reading is unknown. A zero reading only describes the sample. It cannot establish that promotion is safe.
+
+`fleet db alerts` flags a downstream gap of at least 16 MiB, missing lag for connected peers, non-streaming links and inactive PostgreSQL physical slots. Retained WAL measures distance to the oldest physical slot restart position. Check disk space before investigating a stalled slot. These live samples cannot detect a vanished peer without an expected replica count or a persistent slot. Fleet does not yet provision or promote replicas.
 
 Daily backup health considers only verified base or RDB backups on the current target and generation. The freshness threshold allows two hours beyond the daily interval. Cache Redis has no durability expectation. A WAL listing cannot verify a requested time. Test recovery in a separate empty database of the same version before relying on a restore point.
 
