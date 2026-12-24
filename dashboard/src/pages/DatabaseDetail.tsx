@@ -1473,7 +1473,7 @@ function ReplicationPanel({
       setBusy(false)
     }
   }
-  const replica = data?.replicas[0]
+  const replica = data?.replicas?.[0]
   return (
     <Panel title="Database replication">
       <div className="space-y-4 p-5">
