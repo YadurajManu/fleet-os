@@ -1,4 +1,7 @@
-import { authorizeConnector } from './connector.js'
+import {
+  authorizeConnector,
+  authorizeReplicationConnector,
+} from './connector.js'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { and, eq } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
@@ -65,6 +68,56 @@ export function setupDatabaseConnectServer(
             {
               identity: databaseIdentity(target),
               role: port === 6432 ? 'pooler' : 'database',
+              port,
+              timeoutMs: 3600000,
+            },
+            abort.signal,
+          )
+          bridge(
+            null,
+            ctx,
+            client,
+            stream,
+            null,
+            target.fleetId,
+            target.id,
+            abort,
+            false,
+            async () => Boolean(await check()),
+          )
+        } catch {
+          abort.abort()
+          client.close(1013, 'Database node disconnected')
+        }
+      })
+      return
+    }
+    const replicationLink =
+      /^\/(?:api\/)?database-replication\/([a-f\d-]{36})\/([a-f\d-]{36})\/(5432|6379)$/.exec(
+        url.pathname,
+      )
+    if (replicationLink) {
+      const port = Number(replicationLink[3])
+      const token =
+        /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1] ??
+        ''
+      const check = () =>
+        authorizeReplicationConnector(
+          ctx,
+          replicationLink[1]!,
+          replicationLink[2]!,
+          port,
+          token,
+        )
+      const target = await check().catch(() => null)
+      if (!target) return reject(socket, 403)
+      wss.handleUpgrade(req, socket, head, (client) => {
+        const abort = new AbortController()
+        try {
+          const stream = tunnel.open(
+            {
+              identity: databaseIdentity(target),
+              role: 'database',
               port,
               timeoutMs: 3600000,
             },

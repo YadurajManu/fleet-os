@@ -358,6 +358,20 @@
       "when": 1797964560901,
       "tag": "0050_database_maintenance",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1798139821677,
+      "tag": "0051_managed_replicas",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1798140208248,
+      "tag": "0052_managed_replica_safety",
+      "breakpoints": true
     }
   ]
 }

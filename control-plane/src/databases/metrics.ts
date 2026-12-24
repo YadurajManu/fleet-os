@@ -2,6 +2,8 @@ import { replicationAlerts } from './replication.js'
 import type { AppContext } from '../api/context.js'
 import { ApiError } from '../api/errors.js'
 import type { tenantDatabases } from '../db/schema.js'
+import { databaseReplications } from '../db/schema.js'
+import { eq } from 'drizzle-orm'
 import { databaseEnginePlugin } from './engines.js'
 import { storedCredentials } from './lifecycle.js'
 import type { DatabaseTunnel } from './tunnel.js'
@@ -83,6 +85,9 @@ export async function databaseMetrics(
     mode,
     allocation: { memoryMb, diskMb },
     credentials: await storedCredentials(ctx, db),
+    ...(typeof db.config.databaseName === 'string'
+      ? { databaseNameOverride: db.config.databaseName }
+      : {}),
     images: {
       primary: images.primary,
       ...(images.pooler ? { pooler: images.pooler } : {}),
@@ -111,10 +116,21 @@ export async function databaseMetrics(
     }
     if (code !== 0) throw new Error('metrics_exit')
     const metrics = engine.parseMetrics(Buffer.concat(chunks).toString('utf8'))
+    const replication = metrics.replication as
+      | { role: 'primary' | 'replica'; streaming: number }
+      | undefined
+    const [managed] = await ctx.db
+      .select({ replicaId: databaseReplications.replicaId })
+      .from(databaseReplications)
+      .where(eq(databaseReplications.primaryId, db.id))
+      .limit(1)
+    const alerts = metricAlerts(metrics, diskMb)
+    if (managed && replication?.role === 'primary' && replication.streaming < 1)
+      alerts.push('The managed replica is not streaming from its primary.')
     return {
       sampledAt: new Date(),
       metrics,
-      alerts: metricAlerts(metrics, diskMb),
+      alerts,
     }
   } catch {
     throw ApiError.unavailable(

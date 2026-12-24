@@ -43,6 +43,14 @@ export type EngineOptions = {
   mode: 'standard' | 'cache' | 'durable'
   allocation: DatabaseAllocation
   credentials: EngineCredentials
+  databaseNameOverride?: string
+  readOnlyHostAlias?: string
+  replication?: {
+    host: string
+    username: string
+    password: string
+    slot: string
+  }
   images: { primary: string; pooler?: string }
   backupTarget?: {
     endpoint: string
@@ -219,7 +227,7 @@ export const databaseBackupPrefix = (
     .filter(Boolean)
     .join('/')
 const databaseName = (options: EngineOptions) =>
-  options.name.replaceAll('-', '_')
+  options.databaseNameOverride ?? options.name.replaceAll('-', '_')
 const directHost = (options: EngineOptions) => `${options.name}.fleet.internal`
 const poolHost = (options: EngineOptions) =>
   `${options.name}-pool.fleet.internal`
@@ -362,8 +370,29 @@ export const postgresEngine: DatabaseEnginePlugin = {
         {
           role: 'database',
           image: options.images.primary,
-          command: ['postgres', '-c', 'config_file=/etc/fleet/postgresql.conf'],
+          command: options.replication
+            ? [
+                'sh',
+                '-ec',
+                  'export PGPASSWORD="$(cat /etc/fleet/replication-password)"; mkdir -p "$PGDATA"; chown postgres:postgres "$PGDATA"; chmod 700 "$PGDATA"; source="host=' +
+                  options.replication.host +
+                  ' port=5432 user=' +
+                  options.replication.username +
+                  ' dbname=postgres"; if [ ! -s "$PGDATA/PG_VERSION" ]; then gosu postgres pg_basebackup -d "$source" -D "$PGDATA" -X stream -R -C -S ' +
+                  options.replication.slot +
+                  ' -w; else gosu postgres pg_rewind -D "$PGDATA" --source-server="$source" --write-recovery-conf --progress; fi; unset PGPASSWORD; exec gosu postgres postgres -c config_file=/etc/fleet/postgresql.conf',
+              ]
+            : ['postgres', '-c', 'config_file=/etc/fleet/postgresql.conf'],
           env: {
+            ...(options.replication
+              ? {
+                  FLEET_REPLICATION_HOST: options.replication.host,
+                  FLEET_REPLICATION_USER: options.replication.username,
+                  FLEET_REPLICATION_PASSWORD_FILE:
+                    '/etc/fleet/replication-password',
+                  FLEET_REPLICATION_SLOT: options.replication.slot,
+                }
+              : {}),
             POSTGRES_USER: owner.username,
             POSTGRES_DB: database,
             POSTGRES_PASSWORD_FILE: '/etc/fleet/owner-password',
@@ -374,13 +403,29 @@ export const postgresEngine: DatabaseEnginePlugin = {
           },
           files: [
             file(
+              '/etc/fleet/pg_hba.conf',
+              'local all all scram-sha-256\nhost all all 127.0.0.1/32 scram-sha-256\nhost all all ::1/128 scram-sha-256\nhost all all all scram-sha-256\nhost replication fleet_owner all scram-sha-256\n',
+            ),
+            ...(options.replication
+              ? [
+                  file(
+                    '/etc/fleet/replication-password',
+                    options.replication.password,
+                    true,
+                  ),
+                ]
+              : []),
+            file(
               '/etc/fleet/postgresql.conf',
-              `listen_addresses = '*'\n${backupConfig}${tuned.config}`,
+              `listen_addresses = '*'\nhba_file = '/etc/fleet/pg_hba.conf'\nwal_log_hints = on\n${backupConfig}${tuned.config}`,
             ),
             file('/etc/fleet/owner-password', owner.password, true),
             ...walGFiles,
           ],
-          aliases: [directHost(options)],
+          aliases: [
+            directHost(options),
+            ...(options.readOnlyHostAlias ? [options.readOnlyHostAlias] : []),
+          ],
           memoryMb: tuned.serverMemoryMb,
           port: 5432,
         },
@@ -571,12 +616,15 @@ export const redisEngine: DatabaseEnginePlugin = {
           files: [
             file(
               '/etc/fleet/redis.conf',
-              `${tuned.config}dir /data\nrequirepass ${options.credentials.owner.password}\n`,
+              `${tuned.config}dir /data\nrequirepass ${options.credentials.owner.password}\n${options.replication ? `replicaof ${options.replication.host} 6379\nmasteruser ${options.replication.username}\nmasterauth ${options.replication.password}\nreplica-read-only yes\n` : ''}`,
               true,
             ),
             file('/etc/fleet/users.acl', acl, true),
           ],
-          aliases: [directHost(options)],
+          aliases: [
+            directHost(options),
+            ...(options.readOnlyHostAlias ? [options.readOnlyHostAlias] : []),
+          ],
           memoryMb: options.allocation.memoryMb,
           port: 6379,
         },

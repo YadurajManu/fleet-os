@@ -7,6 +7,7 @@ import {
   databaseCredentials,
   databaseBackups,
   databaseBackupTargets,
+  databaseReplications,
   databaseOperations,
   nodes,
   tenantDatabases,
@@ -25,6 +26,7 @@ import { resolveDatabaseImages } from './images.js'
 import { placeDatabase } from './placement.js'
 import { enqueueDatabaseOperation } from './operations.js'
 import { requireDatabaseCapabilities } from './capabilities.js'
+import { replicationConnectorSpec } from './connector.js'
 
 export const databaseCreateInput = z
   .object({
@@ -89,6 +91,7 @@ export async function databaseView(
     diskMb: row.diskMb,
     profile: row.profile,
     generation: row.generation,
+    replicaOfId: row.replicaOfId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     deletedAt: row.deletedAt,
@@ -272,6 +275,35 @@ export async function runtimeIntent(
       encryptionKey: backup.data.encryptionKey,
     }
   }
+  let sourceDatabase: typeof tenantDatabases.$inferSelect | undefined
+  if (database.replicaOfId) {
+    const [relation] = await ctx.db
+      .select({ primaryId: databaseReplications.primaryId })
+      .from(databaseReplications)
+      .where(eq(databaseReplications.replicaId, database.id))
+      .limit(1)
+    if (!relation || relation.primaryId !== database.replicaOfId)
+      throw ApiError.conflict(
+        'database_replica_relation_missing',
+        'Replica metadata is incomplete.',
+      )
+    const [source] = await ctx.db
+      .select()
+      .from(tenantDatabases)
+      .where(eq(tenantDatabases.id, relation.primaryId))
+      .limit(1)
+    if (
+      !source ||
+      source.deletedAt ||
+      source.status !== 'running' ||
+      !source.nodeId
+    )
+      throw ApiError.conflict(
+        'database_replica_primary_unavailable',
+        'The replica primary must be running.',
+      )
+    sourceDatabase = source
+  }
   const plugin = databaseEnginePlugin(database.engine)
   const plan = plugin.plan({
     id: database.id,
@@ -291,12 +323,41 @@ export async function runtimeIntent(
           : 'unknown',
     },
     credentials,
+    ...(sourceDatabase || typeof database.config.databaseName === 'string'
+      ? {
+          databaseNameOverride:
+            typeof database.config.databaseName === 'string'
+              ? database.config.databaseName
+              : sourceDatabase?.name.replaceAll('-', '_'),
+          ...(sourceDatabase
+            ? {
+                readOnlyHostAlias:
+                  sourceDatabase.name.slice(0, 54) + '-readonly.fleet.internal',
+                replication: {
+                  host: sourceDatabase.name + '.fleet.internal',
+                  username: credentials.owner.username,
+                  password: credentials.owner.password,
+                  slot: 'fleet_' + sourceDatabase.id.replaceAll('-', ''),
+                },
+              }
+            : {}),
+        }
+      : {}),
     images,
     backupTarget,
     overrides: database.config,
   })
+  const replicationConnector = sourceDatabase
+    ? replicationConnectorSpec(ctx.config, sourceDatabase, database)
+    : null
+  if (sourceDatabase && !replicationConnector)
+    throw ApiError.unavailable(
+      'database_replica_connector_unavailable',
+      'Configure the maintained database connector image before creating or restarting a replica.',
+    )
   return {
     identity,
+    ...(sourceDatabase ? { connectors: [replicationConnector!] } : {}),
     readiness: plan.readiness,
     ...(configure
       ? {
@@ -378,7 +439,7 @@ async function replayCreate(
   }
   return null
 }
-async function publicOperation(
+export async function publicOperation(
   ctx: AppContext,
   database: typeof tenantDatabases.$inferSelect,
   operationId: string,
@@ -403,6 +464,7 @@ export async function createDatabase(
   body: DatabaseCreateInput,
   key: string,
   actor: { orgId: string; userId: string },
+  replicaOfId?: string,
 ) {
   const input = databaseCreateInput.parse(body),
     plugin = databaseEnginePlugin(input.engine)
@@ -420,7 +482,7 @@ export async function createDatabase(
       'Choose a mode supported by the selected engine.',
     )
   const requestHash = createHash('sha256')
-    .update(JSON.stringify(input))
+    .update(JSON.stringify({ ...input, replicaOfId }))
     .digest('hex')
   const replay = await replayCreate(
     ctx,
@@ -431,6 +493,45 @@ export async function createDatabase(
     requestHash,
   )
   if (replay) return publicOperation(ctx, replay.database, replay.operationId)
+  let replicaSource: typeof tenantDatabases.$inferSelect | undefined
+  if (replicaOfId) {
+    const [source] = await ctx.db
+      .select()
+      .from(tenantDatabases)
+      .where(
+        and(
+          eq(tenantDatabases.id, replicaOfId),
+          eq(tenantDatabases.fleetId, fleetId),
+          eq(tenantDatabases.project, project),
+        ),
+      )
+      .limit(1)
+    if (
+      !source ||
+      source.deletedAt ||
+      source.status !== 'running' ||
+      !source.nodeId
+    )
+      throw ApiError.conflict(
+        'database_replica_primary_unavailable',
+        'The primary must be running on a connected node.',
+      )
+    if (
+      source.replicaOfId ||
+      source.engine !== input.engine ||
+      source.version !== input.version
+    )
+      throw ApiError.badRequest(
+        'database_replica_engine_mismatch',
+        'Replicas must use the primary database engine and version.',
+      )
+    if (input.nodeId === source.nodeId)
+      throw ApiError.badRequest(
+        'database_replica_node_mismatch',
+        'Place a replica on a different node from its primary.',
+      )
+    replicaSource = source
+  }
   const snapshot = await fleetSnapshot(ctx, fleetId)
   const decision = placeDatabase(
     {
@@ -441,7 +542,9 @@ export async function createDatabase(
       diskMb: input.diskMb,
       nodeId: input.nodeId,
     },
-    snapshot.nodes,
+    replicaSource
+      ? snapshot.nodes.filter((node) => node.id !== replicaSource!.nodeId)
+      : snapshot.nodes,
   )
   if (decision.outcome !== 'placed')
     throw ApiError.unprocessable('database_no_eligible_node', decision.summary)
@@ -467,6 +570,23 @@ export async function createDatabase(
         .where(and(eq(nodes.id, selected.id), eq(nodes.fleetId, fleetId)))
         .for('update')
       const local = { ...ctx, db: tx as unknown as AppContext['db'] }
+      if (replicaSource) {
+        const [currentSource] = await tx
+          .select()
+          .from(tenantDatabases)
+          .where(eq(tenantDatabases.id, replicaSource.id))
+          .for('update')
+          .limit(1)
+        if (
+          !currentSource ||
+          currentSource.status !== 'running' ||
+          currentSource.generation !== replicaSource.generation
+        )
+          throw ApiError.conflict(
+            'database_replica_primary_changed',
+            'The primary changed during replica placement.',
+          )
+      }
       const duplicate = await replayCreate(
         local,
         fleetId,
@@ -486,7 +606,9 @@ export async function createDatabase(
           diskMb: input.diskMb,
           nodeId: selected.id,
         },
-        current.nodes,
+        replicaSource
+          ? current.nodes.filter((node) => node.id !== replicaSource!.nodeId)
+          : current.nodes,
       )
       if (checked.outcome !== 'placed')
         throw ApiError.conflict(
@@ -507,6 +629,16 @@ export async function createDatabase(
           cpu: input.cpu,
           diskMb: input.diskMb,
           nodeId: selected.id,
+          replicaOfId: replicaSource?.id ?? null,
+          config: replicaSource
+            ? {
+                ...replicaSource.config,
+                databaseName:
+                  typeof replicaSource.config.databaseName === 'string'
+                    ? replicaSource.config.databaseName
+                    : replicaSource.name.replaceAll('-', '_'),
+              }
+            : {},
           profile: input.profile,
           volumeName: `fleet-db-${id}-data`,
           images,
@@ -523,8 +655,52 @@ export async function createDatabase(
           generation: 1,
         })),
       )
+      if (replicaSource) {
+        await tx
+          .update(tenantDatabases)
+          .set({
+            config: {
+              ...replicaSource.config,
+              databaseName:
+                typeof replicaSource.config.databaseName === 'string'
+                  ? replicaSource.config.databaseName
+                  : replicaSource.name.replaceAll('-', '_'),
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(tenantDatabases.id, replicaSource.id))
+        const sourceCredentials = await tx
+          .select()
+          .from(databaseCredentials)
+          .where(eq(databaseCredentials.databaseId, replicaSource.id))
+        if (sourceCredentials.length !== 3)
+          throw ApiError.conflict(
+            'database_credentials_unavailable',
+            'The primary credentials are incomplete.',
+          )
+        await tx
+          .delete(databaseCredentials)
+          .where(eq(databaseCredentials.databaseId, id))
+        await tx
+          .insert(databaseCredentials)
+          .values(
+            sourceCredentials.map((entry) => ({ ...entry, databaseId: id })),
+          )
+        await tx
+          .insert(databaseReplications)
+          .values({ primaryId: replicaSource.id, replicaId: id })
+      }
+      const runtimeCredentials = replicaSource
+        ? await storedCredentials(local, database!)
+        : credentials
       const intent = {
-        ...(await runtimeIntent(local, database!, images, credentials, true)),
+        ...(await runtimeIntent(
+          local,
+          database!,
+          images,
+          runtimeCredentials,
+          true,
+        )),
         requestHash,
       }
       const operation = await enqueueDatabaseOperation(
@@ -654,6 +830,21 @@ export async function deleteDatabase(
   key: string,
   actor: { orgId: string; userId: string },
 ) {
+  if (database.replicaOfId)
+    throw ApiError.conflict(
+      'database_replica_managed',
+      'Remove this replica from its primary database.',
+    )
+  const [managedReplica] = await ctx.db
+    .select({ replicaId: databaseReplications.replicaId })
+    .from(databaseReplications)
+    .where(eq(databaseReplications.primaryId, database.id))
+    .limit(1)
+  if (managedReplica)
+    throw ApiError.conflict(
+      'database_has_replica',
+      'Remove the managed replica before deleting its primary.',
+    )
   const [replay] = await ctx.db
     .select()
     .from(databaseOperations)

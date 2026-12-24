@@ -3,6 +3,7 @@ import { and, eq, inArray } from 'drizzle-orm'
 import type { AppContext } from '../api/context.js'
 import {
   databaseLinks,
+  databaseReplications,
   deployments,
   services,
   tenantDatabases,
@@ -102,4 +103,106 @@ export async function authorizeConnector(
   return spec && timingSafeEqual(Buffer.from(spec.token), Buffer.from(token))
     ? row.db
     : null
+}
+
+export function replicationConnectorSpec(
+  config: Config,
+  source: typeof tenantDatabases.$inferSelect,
+  replica: typeof tenantDatabases.$inferSelect,
+) {
+  if (
+    !connectorEnabled(config) ||
+    !source.nodeId ||
+    !replica.nodeId ||
+    source.id === replica.id ||
+    source.engine !== replica.engine
+  )
+    return null
+  const token = createHmac(
+    'sha256',
+    Buffer.from(config.SECRETS_MASTER_KEY, 'base64'),
+  )
+    .update(
+      JSON.stringify([
+        'database-replication-v1',
+        source.id,
+        replica.id,
+        source.fleetId,
+        source.generation,
+        replica.generation,
+        source.nodeId,
+        replica.nodeId,
+      ]),
+    )
+    .digest('hex')
+  const registry = config
+    .REGISTRY_URL!.replace(/^https?:\/\//, '')
+    .replace(/\/$/, '')
+  return {
+    id: replica.id,
+    fleet_id: source.fleetId,
+    network: projectDatabaseNetwork(source.fleetId, source.project),
+    name: source.name,
+    engine: source.engine,
+    image:
+      registry +
+      '/fleet-databases/connector@' +
+      config.DATABASE_CONNECTOR_DIGEST,
+    url:
+      config.PUBLIC_API_URL!.replace(/^https:/, 'wss:').replace(/\/$/, '') +
+      '/database-replication/' +
+      source.id +
+      '/' +
+      replica.id,
+    token,
+    source_id: source.id,
+    purpose: 'replication' as const,
+  }
+}
+
+export async function authorizeReplicationConnector(
+  ctx: AppContext,
+  sourceId: string,
+  replicaId: string,
+  port: number,
+  token: string,
+) {
+  if (!/^[a-f0-9]{64}$/.test(token)) return null
+  const [replication] = await ctx.db
+    .select({ primaryId: databaseReplications.primaryId })
+    .from(databaseReplications)
+    .where(
+      and(
+        eq(databaseReplications.primaryId, sourceId),
+        eq(databaseReplications.replicaId, replicaId),
+      ),
+    )
+  if (!replication) return null
+  const [source, replica] = await Promise.all([
+    ctx.db
+      .select()
+      .from(tenantDatabases)
+      .where(eq(tenantDatabases.id, sourceId))
+      .then((rows) => rows[0]),
+    ctx.db
+      .select()
+      .from(tenantDatabases)
+      .where(eq(tenantDatabases.id, replicaId))
+      .then((rows) => rows[0]),
+  ])
+  if (
+    !source ||
+    !replica ||
+    source.deletedAt ||
+    replica.deletedAt ||
+    source.status !== 'running' ||
+    !source.nodeId ||
+    !replica.nodeId ||
+    !(source.engine === 'redis' ? [6379] : [5432]).includes(port)
+  )
+    return null
+  const spec = replicationConnectorSpec(ctx.config, source, replica)
+  if (!spec || !timingSafeEqual(Buffer.from(spec.token), Buffer.from(token)))
+    return null
+  return source
 }

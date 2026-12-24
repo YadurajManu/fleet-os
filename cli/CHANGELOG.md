@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.33.0 — prepared, unpublished
+
+- Added managed PostgreSQL and Redis replicas, read-only private endpoints, fenced promotion, and opt-in automatic failover controls.
+
 ## 0.32.0 — prepared, unpublished
 
 - Added `fleet db replication <database> [--json]` for current PostgreSQL and Redis streaming status and downstream byte lag.

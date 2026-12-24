@@ -53,6 +53,19 @@ export type DatabaseOperation = {
     postCommands?: EngineCommand[]
     finalReadiness?: EngineCommand
   }
+  connectors?: Array<{
+    id: string
+    fleet_id: string
+    network: string
+    name: string
+    engine: 'postgres' | 'redis'
+    image: string
+    url: string
+    token: string
+    source_id: string
+    purpose: 'replication'
+  }>
+  connectorRemovals?: Array<{ source_id: string; id: string }>
 }
 const identity = z.object({
   id: z.string().uuid(),

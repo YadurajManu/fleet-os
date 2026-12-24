@@ -26,17 +26,24 @@ type DatabaseRuntime struct {
 }
 
 type DatabaseOperation struct {
-	Disposable   bool                    `json:"disposable,omitempty"`
-	Images       []DatabaseImage         `json:"images,omitempty"`
-	RegistryAuth string                  `json:"registryAuth,omitempty"`
-	ReserveBytes int64                   `json:"reserveBytes,omitempty"`
-	Restore      *DatabaseRestore        `json:"restore,omitempty"`
-	ID           string                  `json:"id"`
-	Action       string                  `json:"action"`
-	Identity     DatabaseIdentity        `json:"identity"`
-	Containers   []DatabaseContainerSpec `json:"containers,omitempty"`
-	Bootstrap    *DatabaseCommand        `json:"bootstrap,omitempty"`
-	Readiness    *DatabaseCommand        `json:"readiness,omitempty"`
+	Disposable        bool                           `json:"disposable,omitempty"`
+	Images            []DatabaseImage                `json:"images,omitempty"`
+	RegistryAuth      string                         `json:"registryAuth,omitempty"`
+	ReserveBytes      int64                          `json:"reserveBytes,omitempty"`
+	Restore           *DatabaseRestore               `json:"restore,omitempty"`
+	ID                string                         `json:"id"`
+	Action            string                         `json:"action"`
+	Identity          DatabaseIdentity               `json:"identity"`
+	Containers        []DatabaseContainerSpec        `json:"containers,omitempty"`
+	Bootstrap         *DatabaseCommand               `json:"bootstrap,omitempty"`
+	Readiness         *DatabaseCommand               `json:"readiness,omitempty"`
+	Connectors        []capability.DatabaseConnector `json:"connectors,omitempty"`
+	ConnectorRemovals []DatabaseConnectorRemoval     `json:"connectorRemovals,omitempty"`
+}
+
+type DatabaseConnectorRemoval struct {
+	SourceID string `json:"source_id"`
+	ID       string `json:"id"`
 }
 
 type DatabaseRestore struct {
@@ -113,6 +120,22 @@ func (r *DatabaseRuntime) Apply(ctx context.Context, operation DatabaseOperation
 	}
 	if operation.Action != "provision" && operation.Action != "start" && operation.Action != "stop" && operation.Action != "restart" && operation.Action != "delete" && operation.Action != "restore" && operation.Action != "discard-drill" && operation.Action != "reload-access" {
 		return nil, databaseFailure("operation action validation")
+	}
+	if len(operation.Connectors) > 1 {
+		return nil, databaseFailure("connector plan validation")
+	}
+	if len(operation.ConnectorRemovals) > 4 {
+		return nil, databaseFailure("connector removal plan validation")
+	}
+	for _, removal := range operation.ConnectorRemovals {
+		if !databaseUUID.MatchString(removal.SourceID) || !databaseUUID.MatchString(removal.ID) {
+			return nil, databaseFailure("connector removal scope validation")
+		}
+	}
+	for _, connector := range operation.Connectors {
+		if connector.Purpose != "replication" || connector.ID != identity.ID || connector.SourceID == "" || connector.FleetID != identity.FleetID || connector.Network != DatabaseNetworkName(identity.FleetID, identity.Project) {
+			return nil, databaseFailure("connector scope validation")
+		}
 	}
 	if len(operation.Containers) > 2 {
 		return nil, databaseFailure("operation container validation")
@@ -213,6 +236,22 @@ func (r *DatabaseRuntime) Apply(ctx context.Context, operation DatabaseOperation
 	}
 	if err := r.save(receipt); err != nil {
 		return nil, err
+	}
+	for _, removal := range operation.ConnectorRemovals {
+		if err := r.Docker.RemoveDatabaseConnector(ctx, removal.SourceID, removal.ID, r.NodeID); err != nil {
+			return nil, err
+		}
+	}
+	for _, connector := range operation.Connectors {
+		if operation.Action == "delete" {
+			if err := r.Docker.RemoveDatabaseConnector(ctx, connector.SourceID, connector.ID, r.NodeID); err != nil {
+				return nil, err
+			}
+		} else if operation.Action == "provision" || operation.Action == "start" || operation.Action == "restart" {
+			if err := r.Docker.EnsureConnector(ctx, connector, connector.SourceID, r.NodeID, operation.RegistryAuth); err != nil {
+				return nil, databaseFailure("replication connector")
+			}
+		}
 	}
 	if operation.Action == "stop" || operation.Action == "restart" || operation.Action == "restore" {
 		if receipt.Phase == "prepare" {

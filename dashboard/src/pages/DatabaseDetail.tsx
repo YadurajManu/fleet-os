@@ -500,6 +500,13 @@ function DatabaseDetailContent({
       {available && database.status === 'running' && (
         <MetricsPanel key={path} path={path} />
       )}
+      {!database.deletedAt && (
+        <ReplicationPanel
+          path={path}
+          name={database.name}
+          canManage={canManageAccess}
+        />
+      )}
       {database.deletedAt && (
         <Panel title="Database recovery period">
           <div className="flex flex-wrap items-center justify-between gap-4 p-5">
@@ -1406,6 +1413,162 @@ function MetricsPanel({ path }: { path: string }) {
             </div>
           </details>
         )}
+      </div>
+    </Panel>
+  )
+}
+
+function ReplicationPanel({
+  path,
+  name,
+  canManage,
+}: {
+  path: string
+  name: string
+  canManage: boolean
+}) {
+  const [replicaName, setReplicaName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const { data, error, refetch } = usePoll(
+    () =>
+      api<{
+        role: 'primary' | 'replica'
+        primary?: { id: string; name: string }
+        replicas: Array<{
+          id: string
+          name: string
+          status: string
+          readOnlyHost: string
+          port: number
+          automaticFailover: boolean
+          lastLagBytes: number | null
+        }>
+      }>(path + '/replicas'),
+    path + '/replicas',
+    10000,
+  )
+  async function change(
+    method: 'POST' | 'PUT' | 'DELETE',
+    target: string,
+    body: unknown,
+  ) {
+    setBusy(true)
+    setNotice('')
+    try {
+      await api(target, {
+        method,
+        body,
+        ...(method === 'POST' || method === 'DELETE'
+          ? { idempotencyKey: databaseRequestKey() }
+          : {}),
+      })
+      setNotice('Replication settings updated.')
+      refetch()
+    } catch (err) {
+      setNotice(
+        err instanceof Error ? err.message : 'Replication request failed.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+  const replica = data?.replicas[0]
+  return (
+    <Panel title="Database replication">
+      <div className="space-y-4 p-5">
+        <ErrorNote error={error} />
+        {notice && (
+          <p role="status" className="text-sm text-[var(--color-fg-muted)]">
+            {notice}
+          </p>
+        )}
+        {data?.role === 'replica' && data.primary && (
+          <p className="text-sm">Read-only replica of {data.primary.name}</p>
+        )}
+        {replica ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm">
+                {replica.name} · {replica.status}
+              </p>
+              <span className="text-xs text-[var(--color-fg-muted)]">
+                Lag{' '}
+                {replica.lastLagBytes === null
+                  ? 'unknown'
+                  : `${replica.lastLagBytes.toLocaleString()} bytes`}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <code className="font-mono">
+                {replica.readOnlyHost}:{replica.port}
+              </code>
+              {data.role === 'primary' && (
+                <Button
+                  disabled={busy || !canManage}
+                  onClick={() =>
+                    void change('PUT', path + '/replication', {
+                      automaticFailover: !replica.automaticFailover,
+                    })
+                  }
+                >
+                  Automatic failover {replica.automaticFailover ? 'on' : 'off'}
+                </Button>
+              )}
+              {data.role === 'primary' && (
+                <Button
+                  disabled={busy || !canManage}
+                  variant="danger"
+                  onClick={() => {
+                    if (
+                      window.prompt(`Type ${name} to promote this replica`) ===
+                      name
+                    )
+                      void change(
+                        'POST',
+                        path + '/replicas/' + replica.id + '/promote',
+                        { confirmation: name },
+                      )
+                  }}
+                >
+                  Promote
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : data?.role === 'primary' ? (
+          <form
+            className="flex flex-wrap items-end gap-3"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (replicaName.trim())
+                void change('POST', path + '/replicas', {
+                  name: replicaName.trim(),
+                }).then(() => setReplicaName(''))
+            }}
+          >
+            <label className="grid gap-1 text-xs text-[var(--color-fg-muted)]">
+              Replica name
+              <input
+                value={replicaName}
+                onChange={(event) => setReplicaName(event.target.value)}
+                className="rounded border border-[var(--color-line)] bg-[var(--color-ink-900)] px-3 py-2 text-sm text-[var(--color-fg)]"
+              />
+            </label>
+            <Button disabled={busy || !canManage || !replicaName.trim()}>
+              Add replica
+            </Button>
+          </form>
+        ) : (
+          <p className="text-sm text-[var(--color-fg-muted)]">
+            Replica details are unavailable.
+          </p>
+        )}
+        <p className="text-xs text-[var(--color-fg-muted)]">
+          Promotion stops the old primary first. Automatic failover requires
+          recent known lag below 16 MiB and a reachable agent to confirm the
+          stop.
+        </p>
       </div>
     </Panel>
   )

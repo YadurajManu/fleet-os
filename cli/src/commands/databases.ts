@@ -98,7 +98,7 @@ async function waitForOperation(
 
 export const databasesCommand = {
   async run(args: string[], flags: Flags) {
-    const [action, project, nameOrId] = args
+    const [action, project, nameOrId, extra] = args
     const fleet = await requireFleet(
       typeof flags.fleet === 'string' ? flags.fleet : undefined,
     )
@@ -296,6 +296,146 @@ export const databasesCommand = {
       )
       for (const alert of body.alerts) console.error(alert)
       return
+    }
+    if (action === 'replica') {
+      if (!project || !nameOrId)
+        throw new CliError(
+          'usage: fleet db replica list|add|remove|promote|failover|endpoint ...',
+          EXIT.usage,
+        )
+      const database = await findDatabase(fleet, nameOrId, flags)
+      const path = base(fleet, database.project) + '/' + database.id
+      if (project === 'list' || project === 'endpoint') {
+        const { body } = await request<{
+          role: 'primary' | 'replica'
+          primary?: { id: string; name: string }
+          replicas: Array<{
+            id: string
+            name: string
+            status: string
+            readOnlyHost: string
+            port: number
+            automaticFailover: boolean
+            lastLagBytes: number | null
+          }>
+        }>('GET', path + '/replicas')
+        if (project === 'endpoint') {
+          const replica = body.replicas[0]
+          if (!replica)
+            throw new CliError('This database has no read-only replica.')
+          return console.log(
+            flags.json
+              ? JSON.stringify(
+                  {
+                    host: replica.readOnlyHost,
+                    port: replica.port,
+                    role: 'readonly',
+                    status: replica.status,
+                  },
+                  null,
+                  2,
+                )
+              : `${replica.readOnlyHost}:${replica.port} (read-only)`,
+          )
+        }
+        return console.log(
+          flags.json
+            ? JSON.stringify(body, null, 2)
+            : table(
+                [
+                  'replica',
+                  'id',
+                  'status',
+                  'read-only endpoint',
+                  'lag bytes',
+                  'automatic failover',
+                ],
+                body.replicas.map((replica) => [
+                  replica.name,
+                  replica.id,
+                  replica.status,
+                  `${replica.readOnlyHost}:${replica.port}`,
+                  replica.lastLagBytes === null
+                    ? 'unknown'
+                    : String(replica.lastLagBytes),
+                  replica.automaticFailover ? 'on' : 'off',
+                ]),
+              ),
+        )
+      }
+      if (project === 'add') {
+        if (!extra)
+          throw new CliError(
+            'Usage: fleet db replica add <primary> <replica-name>',
+          )
+        const { body } = await request<{
+          database: Database
+          operation: Operation
+        }>('POST', path + '/replicas', {
+          body: {
+            name: extra,
+            ...(typeof flags.node === 'string' ? { nodeId: flags.node } : {}),
+          },
+          idempotencyKey: randomUUID(),
+        })
+        if (flags.json) return console.log(JSON.stringify(body, null, 2))
+        await waitForOperation(
+          fleet,
+          database.project,
+          body.database,
+          body.operation.id,
+          flags,
+        )
+        return
+      }
+      if (project === 'failover') {
+        if (extra !== 'on' && extra !== 'off')
+          throw new CliError('Use fleet db replica failover <database> on|off')
+        const { body } = await request('PUT', path + '/replication', {
+          body: { automaticFailover: extra === 'on' },
+        })
+        return console.log(
+          flags.json
+            ? JSON.stringify(body, null, 2)
+            : 'Automatic failover ' + extra + '.',
+        )
+      }
+      if (project === 'promote' || project === 'remove') {
+        if (!extra)
+          throw new CliError(
+            `Usage: fleet db replica ${project} <primary> <replica-id> --confirm NAME`,
+          )
+        if (flags.confirm !== database.name)
+          throw new CliError(
+            'Pass --confirm with the exact primary database name.',
+            EXIT.usage,
+          )
+        if (project === 'promote') {
+          const { body } = await request(
+            'POST',
+            path + '/replicas/' + extra + '/promote',
+            { body: { confirmation: flags.confirm } },
+          )
+          return console.log(
+            flags.json
+              ? JSON.stringify(body, null, 2)
+              : 'Replica promoted. The old primary was fenced and its rejoin was requested.',
+          )
+        }
+        const { body } = await request('DELETE', path + '/replicas/' + extra, {
+          body: { confirmation: flags.confirm },
+          idempotencyKey: randomUUID(),
+        })
+        return console.log(
+          flags.json
+            ? JSON.stringify(body, null, 2)
+            : 'Replica removal queued.',
+        )
+      }
+      throw new CliError(
+        'usage: fleet db replica list|add|remove|promote|failover|endpoint ...',
+        EXIT.usage,
+      )
     }
     if (action === 'list') {
       const query = new URLSearchParams({ limit: '100' })
@@ -1106,7 +1246,7 @@ export const databasesCommand = {
       return
     }
     throw new CliError(
-      'usage: fleet db list|metrics|replication|alerts|slow|create|start|stop|restart|delete|restore-deleted|link|unlink|connect|exec|shell|import|targets|target|backup|backups|backup-health|retention|wal-coverage|restore|dump …',
+      'usage: fleet db list|metrics|replication|replica|alerts|slow|create|start|stop|restart|delete|restore-deleted|link|unlink|connect|exec|shell|import|targets|target|backup|backups|backup-health|retention|wal-coverage|restore|dump …',
       EXIT.usage,
     )
   },

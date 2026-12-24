@@ -853,7 +853,7 @@ export const databaseBackupKind = pgEnum('database_backup_kind', [
 ])
 export const databaseOperationKind = pgEnum('database_operation_kind', [
   'create', 'start', 'stop', 'restart', 'delete', 'purge', 'backup', 'restore', 'recover',
-  'import', 'dump', 'migrate', 'exec', 'tune', 'extension', 'rotate', 'link', 'unlink',
+  'import', 'dump', 'migrate', 'exec', 'tune', 'extension', 'rotate', 'link', 'unlink', 'replica', 'promote',
 ])
 
 export const databaseBackupTargets = pgTable('database_backup_targets', {
@@ -897,6 +897,7 @@ export const tenantDatabases = pgTable('tenant_databases', {
   config: jsonb('config').$type<Record<string, string | number>>().notNull().default({}),
   images: jsonb('images').$type<{ primary?: string; pooler?: string }>().notNull().default({}),
   generation: integer('generation').notNull().default(1),
+  replicaOfId: uuid('replica_of_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
@@ -911,6 +912,22 @@ export const tenantDatabases = pgTable('tenant_databases', {
   check('tenant_databases_mode_check', sql`(${t.engine} = 'postgres' and ${t.mode} = 'standard') or (${t.engine} = 'redis' and ${t.mode} in ('cache', 'durable'))`),
   check('tenant_databases_desired_check', sql`${t.desiredState} in ('running', 'stopped')`),
   check('tenant_databases_profile_check', sql`${t.profile} in ('dev', 'standard', 'performance')`),
+])
+
+export const databaseReplications = pgTable('database_replications', {
+  primaryId: uuid('primary_id').notNull().references(() => tenantDatabases.id, { onDelete: 'cascade' }),
+  replicaId: uuid('replica_id').notNull().unique().references(() => tenantDatabases.id, { onDelete: 'cascade' }),
+  automaticFailover: boolean('automatic_failover').notNull().default(false),
+  lastFailureAt: timestamp('last_failure_at', { withTimezone: true }),
+  lastHealthyAt: timestamp('last_healthy_at', { withTimezone: true }),
+  lastLagBytes: bigint('last_lag_bytes', { mode: 'number' }),
+  failureCount: integer('failure_count').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  primaryKey({ columns: [t.primaryId, t.replicaId] }),
+  uniqueIndex('database_replications_primary_idx').on(t.primaryId),
+  check('database_replications_distinct_check', sql`${t.primaryId} <> ${t.replicaId}`),
 ])
 
 export const databaseCredentials = pgTable('database_credentials', {

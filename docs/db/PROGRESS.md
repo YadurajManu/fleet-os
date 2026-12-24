@@ -108,9 +108,9 @@ V2 starts only after the V1 gate is verified and its unmerged PR is open; branch
 
 | V2 area | Status | Missing proof |
 | --- | --- | --- |
-| Replicas and lag | in progress | Live lag, alerts and reconnect verified with `cd control-plane && node --test --import tsx tests/database-replication.docker.ts` using the maintained PostgreSQL 17 and Redis 7 images. Managed provisioning and read endpoints remain open. |
-| Manual promotion, fencing, safe rejoin | not started | Promotion/rejoin/fencing E2E. |
-| Opt-in automatic failover | not started | Crash/partition/control-plane restart chaos tests. |
+| Replicas and lag | in progress | Managed replica creation, connector authorization, private read-only aliases, and CLI/dashboard controls implemented. Multi-node replication E2E remains unverified. |
+| Manual promotion, fencing, safe rejoin | in progress | Agent stop receipt is required before promotion. PostgreSQL rewind and Redis rejoin are implemented. Multi-node promotion and recovery E2E remains unverified. |
+| Opt-in automatic failover | in progress | Opt-in controller requires recent known lag, three failed primary samples, connected agents, and a confirmed stop receipt. Node-loss, partition and control-plane restart chaos tests remain unverified. |
 | Branches and TTL/preview lifecycle | not started | Isolation and cleanup E2E. |
 | Masked clones | not started | Reviewed rules and source-isolation/anonymization tests. |
 | Scheduled restore drills | not started | Real restored backup integrity evidence. |
@@ -131,8 +131,8 @@ V2 starts only after the V1 gate is verified and its unmerged PR is open; branch
 
 | V2 acceptance # | Required scenario | Status | Evidence |
 | --- | --- | --- | --- |
-| 1 | In-sync replica, fenced promote, safe old-primary rejoin | not started | Missing. |
-| 2 | Agent/tunnel chaos respects safety and prevents split brain | not started | Missing. |
+| 1 | In-sync replica, fenced promote, safe old-primary rejoin | in progress | Implemented; no multi-node runtime evidence recorded. |
+| 2 | Agent/tunnel chaos respects safety and prevents split brain | in progress | Fencing requires a connected agent receipt; chaos scenarios remain unverified. |
 | 3 | Destructive branch migration leaves source intact; clone is masked | not started | Missing. |
 | 4 | Scheduled restore drill reports real integrity result | not started | Missing. |
 | 5 | Planned move completes with documented outage and updated links | not started | Missing. |

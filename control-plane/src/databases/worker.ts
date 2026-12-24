@@ -1,4 +1,5 @@
 import { maintenanceTick } from './maintenance.js'
+import { replicationTick } from './replicas.js'
 import { expireSnapshots } from './retention.js'
 import type { FastifyBaseLogger } from 'fastify'
 import { and, asc, eq, lte, ne, isNull, isNotNull, gt } from 'drizzle-orm'
@@ -106,6 +107,33 @@ const intent = z
       .optional(),
     bootstrap: command.nullable().optional(),
     readiness: command.optional(),
+    connectors: z
+      .array(
+        z
+          .object({
+            id: z.string().uuid(),
+            fleet_id: z.string().uuid(),
+            network: z.string().min(1).max(128),
+            name: z.string().min(1).max(63),
+            engine: z.enum(['postgres', 'redis']),
+            image: z.string().max(512),
+            url: z.string().url(),
+            token: z.string().regex(/^[a-f0-9]{64}$/),
+            source_id: z.string().uuid(),
+            purpose: z.literal('replication'),
+          })
+          .strict(),
+      )
+      .max(1)
+      .optional(),
+    connectorRemovals: z
+      .array(
+        z
+          .object({ source_id: z.string().uuid(), id: z.string().uuid() })
+          .strict(),
+      )
+      .max(4)
+      .optional(),
   })
   .strict()
 
@@ -130,7 +158,11 @@ export class DatabaseWorker {
     this.timer = setInterval(() => {
       if (!this.maintenance && Date.now() >= this.nextMaintenance) {
         this.nextMaintenance = Date.now() + 5000
-        this.maintenance = maintenanceTick(this.ctx, this.controller.signal)
+        this.maintenance = Promise.all([
+          maintenanceTick(this.ctx, this.controller.signal),
+          replicationTick(this.ctx, this.tunnel, this.controller.signal),
+        ])
+          .then(() => undefined)
           .catch(() => log.warn('Database maintenance scan interrupted.'))
           .finally(() => {
             this.maintenance = undefined

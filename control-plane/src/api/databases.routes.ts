@@ -5,6 +5,13 @@ import {
 } from '../databases/maintenance.js'
 import { retentionInput, setRetention } from '../databases/retention.js'
 import { databaseMetrics } from '../databases/metrics.js'
+import {
+  createManagedReplica,
+  promoteReplica,
+  removeReplica,
+  replicationView,
+  setAutomaticFailover,
+} from '../databases/replicas.js'
 import { DatabaseTunnel } from '../databases/tunnel.js'
 import { and, asc, desc, eq, gt } from 'drizzle-orm'
 import { once } from 'node:events'
@@ -138,6 +145,136 @@ export async function databaseRoutes(app: FastifyInstance) {
     },
   )
   const base = '/fleets/:fleetId/projects/:project/databases'
+  app.get(
+    base + '/:databaseId/replicas',
+    { preHandler: requireFleetPermission('database.read') },
+    async (request) => {
+      const { fleetId, project, databaseId } = parseRequest(
+        detail,
+        request.params,
+      )
+      return replicationView(
+        ctx,
+        await loadDatabase(ctx, fleetId, project, databaseId),
+      )
+    },
+  )
+  app.post(
+    base + '/:databaseId/replicas',
+    { preHandler: requireFleetPermission('database.access') },
+    async (request, reply) => {
+      const { fleetId, project, databaseId } = parseRequest(
+        detail,
+        request.params,
+      )
+      const input = parseRequest(
+        z
+          .object({
+            name: z.string().regex(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/),
+            memoryMb: z.number().int().min(128).max(1048576).optional(),
+            cpu: z.number().positive().max(1024).optional(),
+            diskMb: z.number().int().min(1024).max(2147483647).optional(),
+            nodeId: z.string().uuid().optional(),
+            profile: z.enum(['dev', 'standard', 'performance']).optional(),
+          })
+          .strict(),
+        request.body,
+      )
+      const primary = await loadDatabase(ctx, fleetId, project, databaseId)
+      return reply
+        .code(202)
+        .send(
+          await createManagedReplica(
+            ctx,
+            metricsTunnel,
+            primary,
+            input,
+            key(request),
+            { orgId: request.orgId!, userId: request.userId! },
+          ),
+        )
+    },
+  )
+  app.put(
+    base + '/:databaseId/replication',
+    { preHandler: requireFleetPermission('database.access') },
+    async (request) => {
+      const { fleetId, project, databaseId } = parseRequest(
+        detail,
+        request.params,
+      )
+      const { automaticFailover } = parseRequest(
+        z.object({ automaticFailover: z.boolean() }).strict(),
+        request.body,
+      )
+      return setAutomaticFailover(
+        ctx,
+        metricsTunnel,
+        await loadDatabase(ctx, fleetId, project, databaseId),
+        automaticFailover,
+      )
+    },
+  )
+  app.post(
+    base + '/:databaseId/replicas/:replicaId/promote',
+    { preHandler: requireFleetPermission('database.access') },
+    async (request) => {
+      const { fleetId, project, databaseId } = parseRequest(
+        detail,
+        request.params,
+      )
+      const { replicaId } = parseRequest(
+        detail.extend({ replicaId: z.string().uuid() }),
+        request.params,
+      )
+      const { confirmation } = parseRequest(
+        z.object({ confirmation: z.string().min(1).max(128) }).strict(),
+        request.body,
+      )
+      const primary = await loadDatabase(ctx, fleetId, project, databaseId)
+      if (confirmation !== primary.name)
+        throw ApiError.badRequest(
+          'database_name_confirmation',
+          'Type the exact primary name to confirm promotion.',
+        )
+      return promoteReplica(ctx, metricsTunnel, primary, replicaId, {
+        orgId: request.orgId!,
+        userId: request.userId!,
+      })
+    },
+  )
+  app.delete(
+    base + '/:databaseId/replicas/:replicaId',
+    { preHandler: requireFleetPermission('database.delete') },
+    async (request, reply) => {
+      const { fleetId, project, databaseId } = parseRequest(
+        detail,
+        request.params,
+      )
+      const { replicaId } = parseRequest(
+        detail.extend({ replicaId: z.string().uuid() }),
+        request.params,
+      )
+      const { confirmation } = parseRequest(
+        z.object({ confirmation: z.string().min(1).max(128) }).strict(),
+        request.body,
+      )
+      const primary = await loadDatabase(ctx, fleetId, project, databaseId)
+      return reply
+        .code(202)
+        .send(
+          await removeReplica(
+            ctx,
+            metricsTunnel,
+            primary,
+            replicaId,
+            confirmation,
+            key(request),
+            { orgId: request.orgId!, userId: request.userId! },
+          ),
+        )
+    },
+  )
   app.get(
     base + '/:databaseId/maintenance',
     { preHandler: requireFleetPermission('database.read') },
