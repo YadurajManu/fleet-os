@@ -7,7 +7,7 @@
  * network. A wrong guess is corrected with a one-line edit rather than a
  * five-minute hang.
  */
-import { readFile, access } from 'node:fs/promises'
+import { readFile, access, readdir } from 'node:fs/promises'
 import { join, basename } from 'node:path'
 
 export type Framework =
@@ -17,6 +17,7 @@ export type Framework =
   | 'python'
   | 'go'
   | 'rust'
+  | 'dotnet'
   | 'static'
   | 'unknown'
 
@@ -41,6 +42,8 @@ export type Detection = {
   dockerfile: string | null
   /** Whether a user-supplied Dockerfile already existed. */
   hasDockerfile: boolean
+  /** Worker services have no public listener and should not get an ingress host. */
+  internal?: boolean
 }
 
 const exists = async (path: string) => {
@@ -207,6 +210,26 @@ EXPOSE 8080
 CMD ["app"]
 `
 
+const DOTNET_DOCKERFILE = (
+  projectFile: string,
+  assemblyName: string,
+  version: string,
+  web: boolean,
+  targetFramework?: string,
+) => `# syntax=docker/dockerfile:1
+# --- Build ---
+FROM mcr.microsoft.com/dotnet/sdk:${version} AS builder
+WORKDIR /src
+COPY . .
+RUN dotnet publish '${projectFile.replaceAll("'", "'\\''")}' --configuration Release${targetFramework ? ` --framework ${targetFramework}` : ''} --output /app/publish
+
+# --- Run ---
+FROM mcr.microsoft.com/dotnet/${web ? 'aspnet' : 'runtime'}:${version}
+WORKDIR /app
+COPY --from=builder /app/publish .
+${web ? 'ENV ASPNETCORE_URLS=http://+:8080\nEXPOSE 8080\n' : ''}ENTRYPOINT ["dotnet", ${JSON.stringify(assemblyName + '.dll')}]
+`
+
 // ── Detection logic ─────────────────────────────────────────────────────
 
 export async function detect(cwd: string = process.cwd()): Promise<Detection> {
@@ -343,6 +366,56 @@ export async function detect(cwd: string = process.cwd()): Promise<Detection> {
     }
   }
 
+  // ── .NET ──
+  // Only select an unambiguous executable project. A class library is not a
+  // service, and guessing between several root projects can generate a cleanly
+  // building container that starts the wrong application.
+  const entries = await readdir(cwd, { withFileTypes: true }).catch(() => [])
+  const projects = entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.csproj'))
+    .map((entry) => entry.name)
+    .sort()
+  const candidates = await Promise.all(projects.map(async (projectFile) => {
+    const source = await readText(join(cwd, projectFile)) ?? ''
+    const sdk = /<Project\b[^>]*\bSdk\s*=\s*["']([^"']+)["']/i.exec(source)?.[1] ?? ''
+    const web = /Microsoft\.NET\.Sdk\.Web/i.test(sdk) || /<FrameworkReference\s+Include=["']Microsoft\.AspNetCore\.App["']/i.test(source)
+    const executable = web || /Microsoft\.NET\.Sdk\.Worker/i.test(sdk) || /<OutputType>\s*Exe\s*<\/OutputType>/i.test(source)
+    const framework = /<TargetFrameworks?>\s*([^<]+)\s*<\/TargetFrameworks?>/i.exec(source)?.[1]?.split(';')[0]?.trim()
+    const versionMatch = framework && /^(?:netcoreapp|net)?(\d+\.\d+)/i.exec(framework)
+    const version = versionMatch?.[1] ?? '10.0'
+    const assemblyName = /<AssemblyName>\s*([^<]+)\s*<\/AssemblyName>/i.exec(source)?.[1]?.trim()
+    return {
+      projectFile,
+      executable,
+      web,
+      framework: framework && /^[\w.-]+$/.test(framework) ? framework : undefined,
+      version,
+      assemblyName: assemblyName && /^[\w.-]+$/.test(assemblyName)
+        ? assemblyName
+        : basename(projectFile, '.csproj'),
+    }
+  }))
+  const executableProjects = candidates.filter((project) => project.executable)
+  const directoryProject = executableProjects.find((project) => basename(cwd) === basename(project.projectFile, '.csproj'))
+  const project = directoryProject ?? (executableProjects.length === 1 ? executableProjects[0] : undefined)
+  if (project) {
+    return {
+      framework: 'dotnet',
+      label: project.web ? '.NET / ASP.NET Core' : '.NET worker',
+      port: 8080,
+      healthPath: null,
+      dockerfile: DOTNET_DOCKERFILE(
+        project.projectFile,
+        project.assemblyName,
+        project.version,
+        project.web,
+        project.framework,
+      ),
+      hasDockerfile: false,
+      ...(!project.web ? { internal: true } : {}),
+    }
+  }
+
   // ── Static / unknown ──
   // If there's an index.html, it's probably a static site
   if (await exists(join(cwd, 'index.html'))) {
@@ -379,7 +452,7 @@ export function manifestTemplate(
 services:
   ${name}:
     ${build}
-    placement: flexible
+${d.internal ? '    internal: true\n' : ''}    placement: flexible
     resources: { ram: 512Mi, cpu: 0.5 }
     health: { path: ${d.healthPath} }${portLine}
     # domain: ${name}.yourdomain.dev

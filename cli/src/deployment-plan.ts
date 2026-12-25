@@ -47,6 +47,8 @@ export type PlanEntry = {
   /** What this reaches for, from discovery's own engine matching. */
   dependsOn: string[]
   persistent: boolean
+  /** Internal services have no public ingress hostname. */
+  internal: boolean
 }
 
 export type DeploymentPlan = {
@@ -88,6 +90,7 @@ export function planFromDiscovery(
       // database — so this is a projection, not a second inference.
       dependsOn: discovery.databases.filter((d) => svc.engines.includes(d.engine)).map((d) => d.name),
       persistent: false,
+      internal: Boolean(svc.detection.internal),
     })
   }
 
@@ -106,6 +109,7 @@ export function planFromDiscovery(
       dependsOn: [],
       // A database holds data by definition; that is why it is pinned at all.
       persistent: true,
+      internal: true,
     })
   }
 
@@ -147,6 +151,7 @@ export function renderPlan(plan: DeploymentPlan): string[] {
     out.push('', 'Services')
     for (const s of services) {
       out.push(`  ${s.name}  ${s.what} · ${size(s.ramMb)} · ${s.placement}`)
+      if (s.internal) out.push('    internal service · no public hostname')
       if (s.dependsOn.length) out.push(`    uses ${s.dependsOn.join(', ')}`)
     }
   }
@@ -199,6 +204,7 @@ export type AssistPlan = {
     node?: string
     dependsOn: string[]
     persistent: boolean
+    internal: boolean
   }>
   secrets: string[]
 }
@@ -215,6 +221,7 @@ export function toAssistPlan(plan: DeploymentPlan): AssistPlan {
       ...(e.node ? { node: e.node } : {}),
       dependsOn: e.dependsOn,
       persistent: e.persistent,
+      internal: e.internal,
     })),
     secrets: plan.secrets,
   }

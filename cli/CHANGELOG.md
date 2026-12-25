@@ -3,6 +3,7 @@
 ## 0.33.0 — prepared, unpublished
 
 - Added managed PostgreSQL and Redis replicas, read-only private endpoints, fenced promotion, and opt-in automatic failover controls.
+- Added .NET and ASP.NET Core detection to `fleet init`, including multi-stage Dockerfiles and internal worker manifests.
 
 ## 0.32.0 — prepared, unpublished
 

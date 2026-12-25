@@ -405,6 +405,7 @@ export function manifestFromDiscovery(
     if (i) lines.push('')
     lines.push(`  ${s.name}:`)
     lines.push(`    build: ${s.dir}`)
+    if (s.detection.internal) lines.push('    internal: true')
     lines.push('    placement: flexible')
     // Always written, never omitted as "the default". Leaving it out does not
     // mean 80: an unset container port becomes 8080 on the node, so an nginx

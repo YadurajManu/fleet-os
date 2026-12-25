@@ -188,6 +188,7 @@ function planFacts(plan: NonNullable<Parameters<typeof assistManifest>[1]['plan'
     if (e.node) bits.push(`pinned to node "${e.node}" (chosen by the CLI; do not change it)`)
     if (e.dependsOn.length) bits.push(`uses ${e.dependsOn.join(', ')}`)
     if (e.persistent) bits.push('holds data')
+    if (e.internal) bits.push('internal service with no public hostname; keep it internal')
     lines.push(`  - ${bits.join('; ')}`)
   }
   if (plan.secrets.length) {
@@ -408,6 +409,7 @@ export async function assistManifest(
         node?: string
         dependsOn: string[]
         persistent: boolean
+        internal: boolean
       }>
       secrets: string[]
     }

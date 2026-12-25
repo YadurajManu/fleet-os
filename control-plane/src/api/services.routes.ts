@@ -537,6 +537,7 @@ export async function serviceRoutes(app: FastifyInstance) {
                     node: z.string().max(128).optional(),
                     dependsOn: z.array(z.string().max(64)).max(24),
                     persistent: z.boolean(),
+                    internal: z.boolean().default(false),
                   })
                 )
                 .max(48),
