@@ -103,7 +103,7 @@ const DB_HINTS: Array<{ engine: string; deps: string[] }> = [
       'pg', 'postgres', 'pg-promise', 'postgres.js', '@prisma/client', 'prisma',
       'typeorm', 'sequelize', 'drizzle-orm', 'knex', 'psycopg2', 'psycopg2-binary',
       'psycopg', 'asyncpg', 'sqlalchemy', 'django', 'lib/pq', 'jackc/pgx', 'sqlx',
-      'tokio-postgres', 'diesel',
+      'tokio-postgres', 'diesel', 'ruby-pg',
     ],
   },
   { engine: 'redis', deps: ['redis', 'ioredis', 'redis-py', 'go-redis', 'bull', 'bullmq', 'celery'] },
@@ -146,6 +146,12 @@ async function dependenciesOf(dir: string): Promise<string[]> {
   for (const file of ['go.mod', 'go.sum', 'Cargo.toml']) {
     const text = await readText(join(dir, file))
     if (text) out.push(...text.split('\n').map((l) => l.trim().toLowerCase()))
+  }
+
+  const gemfile = await readText(join(dir, 'Gemfile'))
+  for (const match of gemfile.matchAll(/^\s*gem\s*(?:\(\s*)?["']([^"']+)["']/gm)) {
+    const gem = match[1]!.toLowerCase()
+    out.push(gem === 'pg' ? 'ruby-pg' : gem)
   }
 
   return out
@@ -290,7 +296,7 @@ async function isDeployable(dir: string, d: Detection): Promise<boolean> {
   if (d.hasDockerfile) return true
   if (d.framework !== 'unknown') {
     const pkg = await readJson(join(dir, 'package.json'))
-    if (pkg) {
+    if (pkg && ['nextjs', 'vite', 'node'].includes(d.framework)) {
       const scripts = (pkg.scripts ?? {}) as Record<string, unknown>
       // A package with no way to start is a library, whatever it depends on.
       if (!scripts.start && !scripts.dev && !scripts.serve && d.framework !== 'vite') return false

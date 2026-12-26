@@ -18,6 +18,7 @@ export type Framework =
   | 'go'
   | 'rust'
   | 'dotnet'
+  | 'ruby'
   | 'static'
   | 'unknown'
 
@@ -230,6 +231,30 @@ COPY --from=builder /app/publish .
 ${web ? 'ENV ASPNETCORE_URLS=http://+:8080\nEXPOSE 8080\n' : ''}ENTRYPOINT ["dotnet", ${JSON.stringify(assemblyName + '.dll')}]
 `
 
+const RUBY_DOCKERFILE = (version: string, rails: boolean, puma: boolean) => `# syntax=docker/dockerfile:1
+# --- Build ---
+FROM ruby:${version}-slim AS builder
+WORKDIR /app
+ENV RAILS_ENV=production RACK_ENV=production BUNDLE_WITHOUT=development:test
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential git libpq-dev libsqlite3-dev libyaml-dev pkg-config && rm -rf /var/lib/apt/lists/*
+COPY . .
+RUN bundle install
+
+# --- Run ---
+FROM ruby:${version}-slim
+WORKDIR /app
+ENV RAILS_ENV=production RACK_ENV=production BUNDLE_WITHOUT=development:test
+RUN apt-get update && apt-get install -y --no-install-recommends libpq5 libsqlite3-0 libyaml-0-2 && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /usr/local/bundle /usr/local/bundle
+COPY --from=builder /app /app
+EXPOSE 3000
+CMD ${JSON.stringify(rails
+  ? ['bundle', 'exec', 'rails', 'server', '-b', '0.0.0.0', '-p', '3000']
+  : puma
+    ? ['bundle', 'exec', 'puma', '-b', 'tcp://0.0.0.0:3000', 'config.ru']
+    : ['bundle', 'exec', 'rackup', '--host', '0.0.0.0', '--port', '3000', 'config.ru'])}
+`
+
 // ── Detection logic ─────────────────────────────────────────────────────
 
 export async function detect(cwd: string = process.cwd()): Promise<Detection> {
@@ -246,6 +271,28 @@ export async function detect(cwd: string = process.cwd()): Promise<Detection> {
       healthPath: null,
       dockerfile: null,
       hasDockerfile: true,
+    }
+  }
+
+  // Rails often has a package.json for frontend assets. Prefer the runnable
+  // Ruby application when both ecosystems are present.
+  const gemfile = await readText(join(cwd, 'Gemfile'))
+  if (gemfile) {
+    const rails = /^\s*gem\s*(?:\(\s*)?["']rails["']/m.test(gemfile)
+    if (rails || await exists(join(cwd, 'config.ru'))) {
+      const rubyVersionFile = await readText(join(cwd, '.ruby-version'))
+      const version = /^(?:ruby-)?(\d+\.\d+(?:\.\d+)?)\s*$/.exec(rubyVersionFile?.trim() ?? '')?.[1]
+        ?? /^\s*ruby\s*(?:\(\s*)?["'](?:~>\s*)?(\d+\.\d+(?:\.\d+)?)["']/m.exec(gemfile)?.[1]
+        ?? '3.4'
+      const puma = /^\s*gem\s*(?:\(\s*)?["']puma["']/m.test(gemfile)
+      return {
+        framework: 'ruby',
+        label: rails ? 'Ruby on Rails' : 'Ruby (Rack)',
+        port: 3000,
+        healthPath: null,
+        dockerfile: RUBY_DOCKERFILE(version, rails, puma),
+        hasDockerfile: false,
+      }
     }
   }
 
@@ -454,7 +501,7 @@ services:
     ${build}
 ${d.internal ? '    internal: true\n' : ''}    placement: flexible
     resources: { ram: 512Mi, cpu: 0.5 }
-    health: { path: ${d.healthPath} }${portLine}
+${d.healthPath ? `    health: { path: ${d.healthPath} }` : '    # Add a health check once a route returns 2xx.'}${portLine}
     # domain: ${name}.yourdomain.dev
 `
 }
