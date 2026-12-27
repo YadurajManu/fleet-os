@@ -154,6 +154,14 @@ async function dependenciesOf(dir: string): Promise<string[]> {
     out.push(gem === 'pg' ? 'ruby-pg' : gem)
   }
 
+  // Java dependency coordinates use artifact names in Maven and Gradle.
+  const javaBuild = (await Promise.all(['pom.xml', 'build.gradle', 'build.gradle.kts']
+    .map((file) => readText(join(dir, file))))).join('\n')
+  for (const hint of ['postgresql', 'mysql-connector-j', 'mysql-connector-java',
+    'spring-boot-starter-data-redis', 'spring-boot-starter-data-mongodb']) {
+    if (javaBuild.includes(hint)) out.push(hint)
+  }
+
   return out
 }
 

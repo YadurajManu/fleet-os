@@ -5,6 +5,7 @@
 - Added managed PostgreSQL and Redis replicas, read-only private endpoints, fenced promotion, and opt-in automatic failover controls.
 - Added .NET and ASP.NET Core detection to `fleet init`, including multi-stage Dockerfiles and internal worker manifests.
 - Added Rails and Rack detection, Ruby version selection, and multi-stage Dockerfile generation to `fleet init`.
+- Added Spring Boot detection for Maven and Gradle, including wrapper builds, Java versions, server ports, and database driver discovery.
 
 ## 0.32.0 — prepared, unpublished
 

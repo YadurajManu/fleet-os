@@ -9,6 +9,7 @@
  */
 import { readFile, access, readdir } from 'node:fs/promises'
 import { join, basename } from 'node:path'
+import { parse as parseYaml } from 'yaml'
 
 export type Framework =
   | 'nextjs'
@@ -19,6 +20,7 @@ export type Framework =
   | 'rust'
   | 'dotnet'
   | 'ruby'
+  | 'java'
   | 'static'
   | 'unknown'
 
@@ -255,6 +257,84 @@ CMD ${JSON.stringify(rails
     : ['bundle', 'exec', 'rackup', '--host', '0.0.0.0', '--port', '3000', 'config.ru'])}
 `
 
+const JAVA_DOCKERFILE = (version: number, tool: 'maven' | 'gradle', wrapper: boolean, port: number, internal: boolean) => {
+  const gradleTools = tool === 'gradle' && !wrapper
+    ? `FROM gradle:${version === 25 ? '9-jdk25' : '8-jdk17'} AS gradle-tools\n`
+    : ''
+  const builder = tool === 'maven'
+    ? `maven:3-eclipse-temurin-${version}`
+    : `eclipse-temurin:${version}-jdk`
+  const gradleCopy = gradleTools
+    ? 'COPY --from=gradle-tools /opt/gradle /opt/gradle\nENV PATH="/opt/gradle/bin:${PATH}"\n'
+    : ''
+  const command = tool === 'maven'
+    ? `${wrapper ? 'sh ./mvnw' : 'mvn'} -B -DskipTests package`
+    : `${wrapper ? 'sh ./gradlew' : 'gradle'} --no-daemon bootJar`
+  const output = tool === 'maven' ? 'target' : 'build/libs'
+  return `# syntax=docker/dockerfile:1
+${gradleTools}# --- Build ---
+FROM ${builder} AS builder
+${gradleCopy}WORKDIR /app
+COPY . .
+RUN ${command}
+# Ignore auxiliary jars and require exactly one application artifact.
+RUN set -e; count=0; for jar in ${output}/*.jar; do \\
+    [ -f "$jar" ] || continue; \\
+    case "$jar" in *-sources.jar|*-javadoc.jar|*-tests.jar|*-plain.jar) continue ;; esac; \\
+    cp "$jar" /app.jar; count=$((count + 1)); \\
+  done; [ "$count" -eq 1 ] || { echo "Expected exactly one application jar, found $count" >&2; exit 1; }
+
+# --- Run ---
+FROM eclipse-temurin:${version}-jre
+WORKDIR /app
+COPY --from=builder /app.jar /app/app.jar
+${internal ? '' : `ENV SERVER_PORT=${port}\nEXPOSE ${port}\n`}ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+`
+}
+
+async function detectSpringBoot(cwd: string): Promise<Detection | null> {
+  const pom = (await readText(join(cwd, 'pom.xml')) ?? '').replace(/<!--[\s\S]*?-->/g, '')
+  const gradle = (await readText(join(cwd, 'build.gradle')) ??
+    await readText(join(cwd, 'build.gradle.kts')) ?? '')
+  const catalog = await readText(join(cwd, 'gradle', 'libs.versions.toml')) ?? ''
+  const mavenBoot = /<artifactId>\s*spring-boot-maven-plugin\s*<\/artifactId>/.test(pom) &&
+    !/<packaging>\s*pom\s*<\/packaging>/.test(pom)
+  const gradleBoot = /\bid\s*(?:\(\s*)?["']org\.springframework\.boot["']/.test(gradle) ||
+    (/alias\s*\(\s*libs\.plugins\.spring\.boot\s*\)/.test(gradle) && /org\.springframework\.boot/.test(catalog))
+  const tool = mavenBoot ? 'maven' : gradleBoot ? 'gradle' : null
+  if (!tool) return null
+
+  const versionText = tool === 'maven'
+    ? /<(?:java\.version|maven\.compiler\.(?:release|target|source))>\s*([^<]+)\s*<\//.exec(pom)?.[1]
+    : /(?:JavaLanguageVersion\.of\s*\(\s*|JavaVersion\.VERSION_|(?:sourceCompatibility|targetCompatibility)\s*=?\s*['"]?)(\d+(?:[._]\d+)?)/.exec(gradle)?.[1]
+  const major = /^(?:1[._])?(\d+)/.exec(versionText?.trim() ?? '')?.[1]
+  const version = major && [8, 11, 17, 21, 25].includes(Number(major)) ? Number(major) : 21
+  const properties = await readText(join(cwd, 'src/main/resources/application.properties')) ?? ''
+  const yaml = await readText(join(cwd, 'src/main/resources/application.yml')) ??
+    await readText(join(cwd, 'src/main/resources/application.yaml')) ?? ''
+  let config: { server?: { port?: unknown }; spring?: { main?: { 'web-application-type'?: unknown } } } = {}
+  try {
+    config = parseYaml(yaml) ?? {}
+  } catch {
+    // Multi-document or invalid YAML cannot be safely inferred here.
+  }
+  const rawPort = /^\s*server\.port\s*=\s*(\d+)\s*$/m.exec(properties)?.[1] ?? config.server?.port
+  const port = Number(rawPort)
+  const validPort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 8080
+  const internal = /^\s*spring\.main\.web-application-type\s*=\s*none\s*$/m.test(properties) ||
+    config.spring?.main?.['web-application-type'] === 'none'
+  const wrapper = await exists(join(cwd, tool === 'maven' ? 'mvnw' : 'gradlew'))
+  return {
+    framework: 'java',
+    label: `Java (Spring Boot, ${tool === 'maven' ? 'Maven' : 'Gradle'})`,
+    port: validPort,
+    healthPath: null,
+    dockerfile: JAVA_DOCKERFILE(version, tool, wrapper, validPort, internal),
+    hasDockerfile: false,
+    ...(internal ? { internal: true } : {}),
+  }
+}
+
 // ── Detection logic ─────────────────────────────────────────────────────
 
 export async function detect(cwd: string = process.cwd()): Promise<Detection> {
@@ -295,6 +375,10 @@ export async function detect(cwd: string = process.cwd()): Promise<Detection> {
       }
     }
   }
+
+  // Spring Boot projects may also contain a frontend package.json.
+  const springBoot = await detectSpringBoot(cwd)
+  if (springBoot) return springBoot
 
   // ── Node-based frameworks ──
   const pkg = await readJson(join(cwd, 'package.json'))

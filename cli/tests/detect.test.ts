@@ -145,6 +145,78 @@ describe('framework detection', () => {
     }
   })
 
+  test('detects Maven Spring Boot with a wrapper and configured port', async () => {
+    tmp = await mkdtemp(join(tmpdir(), 'fleet-test-maven-'))
+    try {
+      await writeFile(join(tmp, 'pom.xml'), `<project>
+  <properties><java.version>17</java.version></properties>
+  <build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>
+  <dependencies><dependency><artifactId>postgresql</artifactId></dependency></dependencies>
+</project>`)
+      await writeFile(join(tmp, 'mvnw'), '#!/bin/sh\n')
+      await writeFile(join(tmp, 'package.json'), JSON.stringify({ devDependencies: { vite: '^6' } }))
+      await mkdir(join(tmp, 'src/main/resources'), { recursive: true })
+      await writeFile(join(tmp, 'src/main/resources/application.properties'), 'server.port=9090\n')
+      const d = await detect(tmp)
+      assert.equal(d.framework, 'java')
+      assert.equal(d.label, 'Java (Spring Boot, Maven)')
+      assert.equal(d.port, 9090)
+      assert.ok(d.dockerfile?.includes('FROM maven:3-eclipse-temurin-17 AS builder'))
+      assert.ok(d.dockerfile?.includes('RUN sh ./mvnw -B -DskipTests package'))
+      assert.ok(d.dockerfile?.includes('FROM eclipse-temurin:17-jre'))
+      assert.ok(d.dockerfile?.includes('ENV SERVER_PORT=9090\nEXPOSE 9090'))
+      const discovery = await discover(tmp)
+      assert.deepEqual(discovery.services[0]!.engines, ['postgres'])
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('detects Gradle Kotlin Spring Boot and internal workers', async () => {
+    tmp = await mkdtemp(join(tmpdir(), 'fleet-test-gradle-'))
+    try {
+      await writeFile(join(tmp, 'build.gradle.kts'), `plugins {
+  id("org.springframework.boot") version "3.4.0"
+  java
+}
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+`)
+      await mkdir(join(tmp, 'src/main/resources'), { recursive: true })
+      await writeFile(join(tmp, 'src/main/resources/application.yml'), 'spring:\n  main:\n    web-application-type: none\n')
+      const d = await detect(tmp)
+      assert.equal(d.framework, 'java')
+      assert.equal(d.internal, true)
+      assert.ok(d.dockerfile?.includes('FROM gradle:8-jdk17 AS gradle-tools'))
+      assert.ok(d.dockerfile?.includes('ENV PATH="/opt/gradle/bin:${PATH}"'))
+      assert.ok(d.dockerfile?.includes('RUN gradle --no-daemon bootJar'))
+      assert.ok(!d.dockerfile?.includes('EXPOSE'))
+      assert.equal(parse(manifestTemplate('worker', d)).services.worker.internal, true)
+
+      await writeFile(join(tmp, 'gradlew'), '#!/bin/sh\n')
+      const wrapped = await detect(tmp)
+      assert.ok(wrapped.dockerfile?.includes('RUN sh ./gradlew --no-daemon bootJar'))
+      assert.ok(!wrapped.dockerfile?.includes('gradle-tools'))
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('reads YAML server ports and ignores non-runnable Java libraries', async () => {
+    tmp = await mkdtemp(join(tmpdir(), 'fleet-test-java-lib-'))
+    try {
+      await writeFile(join(tmp, 'build.gradle'), `dependencies { implementation 'org.springframework.boot:spring-boot-starter-web' }`)
+      assert.equal((await detect(tmp)).framework, 'unknown')
+      await writeFile(join(tmp, 'build.gradle'), `plugins { id 'org.springframework.boot' }`)
+      await mkdir(join(tmp, 'src/main/resources'), { recursive: true })
+      await writeFile(join(tmp, 'src/main/resources/application.yaml'), 'server:\n  port: 8181\n')
+      const d = await detect(tmp)
+      assert.equal(d.port, 8181)
+      assert.ok(d.dockerfile?.includes('EXPOSE 8181'))
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
   test('preserves existing Dockerfile and detects its EXPOSE port', async () => {
     tmp = await mkdtemp(join(tmpdir(), 'fleet-test-df-'))
     try {
