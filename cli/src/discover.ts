@@ -121,8 +121,17 @@ const SECRET_HINT = /(PASSWORD|SECRET|TOKEN|APIKEY|API_KEY|ACCESS_KEY|PRIVATE|CR
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /** Every dependency name a directory declares, across ecosystems. */
-async function dependenciesOf(dir: string): Promise<string[]> {
+async function dependenciesOf(dir: string, detection: Detection): Promise<string[]> {
   const out: string[] = []
+
+  if (detection.framework === 'php' || detection.hasDockerfile) {
+    const composer = await readJson(join(dir, 'composer.json'))
+    const deps = new Set(Object.keys(composer?.require ?? {}))
+    if (deps.has('ext-pdo_pgsql') || deps.has('ext-pgsql')) out.push('postgres')
+    if (deps.has('ext-pdo_mysql') || deps.has('ext-mysqli')) out.push('mysql')
+    if (deps.has('predis/predis') || deps.has('ext-redis')) out.push('redis')
+    if (deps.has('mongodb/mongodb') || deps.has('ext-mongodb')) out.push('mongodb')
+  }
 
   const pkg = await readJson(join(dir, 'package.json'))
   if (pkg) {
@@ -349,7 +358,7 @@ export async function discover(root: string = process.cwd()): Promise<Discovery>
   for (const dir of candidates) {
     const abs = dir === '.' ? root : join(root, dir)
     const d = await detect(abs)
-    const deps = await dependenciesOf(abs)
+    const deps = await dependenciesOf(abs, d)
     deps.forEach((x) => allDeps.add(x))
 
     // Which engines THIS package depends on. Taking the union across the

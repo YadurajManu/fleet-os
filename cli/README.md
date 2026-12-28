@@ -136,6 +136,25 @@ fleet logs web --follow
 | `fleet validate [file]` | Lint and validate fleet.yaml placement rules |
 | `fleet open <svc>` | Open public service endpoint in browser |
 
+### PHP web apps
+
+Run `fleet init` in the project directory. Fleet looks for `public/index.php`
+first, then `index.php`. It preserves existing Dockerfiles. The generated
+Apache image listens on port 80 and installs production dependencies when
+`composer.json` exists. Fleet reads PHP 8 versions from `.php-version`,
+Composer's `config.platform.php`, or a simple `require.php` constraint, in
+that order. The fallback is PHP 8.4.
+
+- Laravel projects using the standard `laravel-vite-plugin` and npm `vite build`
+  script also build frontend assets. Supply `APP_KEY` at runtime.
+- For Symfony, supply `APP_SECRET` and set `DEFAULT_URI` to your public URL.
+  The generated build skips Composer scripts so cache generation can use
+  runtime settings. Add any required custom build steps to the Dockerfile.
+- Review application-specific PHP extensions and custom asset pipelines.
+  Prefer a `public/` directory to keep private files outside the web root.
+  Exclude local credentials from uploads with `.fleetignore` and supply secrets
+  through Fleet.
+
 ---
 
 ## License

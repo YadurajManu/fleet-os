@@ -7,9 +7,10 @@
  * network. A wrong guess is corrected with a one-line edit rather than a
  * five-minute hang.
  */
-import { readFile, access, readdir } from 'node:fs/promises'
+import { readFile, access, readdir, stat } from 'node:fs/promises'
 import { join, basename } from 'node:path'
 import { parse as parseYaml } from 'yaml'
+import { phpWebApp } from './php.js'
 
 export type Framework =
   | 'nextjs'
@@ -21,6 +22,7 @@ export type Framework =
   | 'dotnet'
   | 'ruby'
   | 'java'
+  | 'php'
   | 'static'
   | 'unknown'
 
@@ -354,6 +356,29 @@ export async function detect(cwd: string = process.cwd()): Promise<Detection> {
     }
   }
 
+  const pkg = await readJson(join(cwd, 'package.json'))
+  // Laravel can have Vite too. A Composer file alone could be a library.
+  for (const entry of ['public/index.php', 'index.php']) {
+    if (!(await stat(join(cwd, entry)).catch(() => null))?.isFile()) continue
+    const vite = pkg && hasDep(pkg, 'laravel-vite-plugin') &&
+      (pkg.scripts as Record<string, unknown> | undefined)?.build === 'vite build'
+    let npm: 'ci' | 'install' | undefined
+    if (vite) {
+      if (await exists(join(cwd, 'package-lock.json'))) npm = 'ci'
+      else {
+        const otherLocks = ['yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb']
+        const present = await Promise.all(otherLocks.map(file => exists(join(cwd, file))))
+        if (!present.some(Boolean)) npm = 'install'
+      }
+    }
+    return phpWebApp(
+      entry === 'public/index.php',
+      await readJson(join(cwd, 'composer.json')),
+      await readText(join(cwd, '.php-version')),
+      npm,
+    )
+  }
+
   // Rails often has a package.json for frontend assets. Prefer the runnable
   // Ruby application when both ecosystems are present.
   const gemfile = await readText(join(cwd, 'Gemfile'))
@@ -381,7 +406,6 @@ export async function detect(cwd: string = process.cwd()): Promise<Detection> {
   if (springBoot) return springBoot
 
   // ── Node-based frameworks ──
-  const pkg = await readJson(join(cwd, 'package.json'))
   if (pkg) {
     // Next.js
     if (hasDep(pkg, 'next')) {
@@ -577,15 +601,15 @@ export function manifestTemplate(
   d: Detection,
 ): string {
   const build = d.hasDockerfile || d.dockerfile ? 'build: .' : `image: nginx:1.27`
-  const portLine = d.port !== 80 ? `\n    container_port: ${d.port}` : ''
   return `fleet: homelab
 
 services:
   ${name}:
     ${build}
 ${d.internal ? '    internal: true\n' : ''}    placement: flexible
+    container_port: ${d.port}
     resources: { ram: 512Mi, cpu: 0.5 }
-${d.healthPath ? `    health: { path: ${d.healthPath} }` : '    # Add a health check once a route returns 2xx.'}${portLine}
+${d.healthPath ? `    health: { path: ${d.healthPath} }` : '    # Add a health check once a route returns 2xx.'}
     # domain: ${name}.yourdomain.dev
 `
 }
