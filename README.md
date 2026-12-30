@@ -6,7 +6,7 @@
 
 An open-source platform for building, placing, and running Linux workloads across Macs, Linux machines, and VPSs — even behind NAT.
 
-[Quickstart](#quickstart) · [Features](#features) · [Architecture](#how-it-works) · [Languages](#supported-languages) · [Self-hosting](#documentation) · [Contributing](#contributing)
+[Why Fleet](#why-fleet-os) · [Quickstart](#quickstart) · [How it works](#how-it-works) · [Languages](#supported-languages) · [CLI](#cli-cheat-sheet) · [Repo layout](#repository-layout) · [Docs](#documentation)
 
 [![CI](https://github.com/YadurajManu/fleet-os/actions/workflows/ci.yml/badge.svg)](https://github.com/YadurajManu/fleet-os/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@yadurajfleetos/cli)](https://www.npmjs.com/package/@yadurajfleetos/cli)
@@ -16,7 +16,13 @@ An open-source platform for building, placing, and running Linux workloads acros
 
 ---
 
-Fleet OS connects your machines to a single control plane. Declare your app and databases in `fleet.yaml`, deploy from the CLI or GitHub, and serve public HTTPS traffic over outbound agent tunnels — no inbound router ports required on worker nodes.
+Fleet OS connects your machines to one control plane. Declare your services and databases in `fleet.yaml`, deploy from the CLI or GitHub, and serve public HTTPS traffic over outbound agent tunnels — no inbound router ports required on worker nodes.
+
+## Why Fleet OS
+
+- **More capable than bare Docker Compose** — multi-machine scheduling across ARM and x86, health-gated rollouts, outbound NAT tunnels, custom HTTPS domains, encrypted secrets, and managed database backups/replicas.
+- **Far simpler than Kubernetes** — one declarative `fleet.yaml`, one Go agent binary per node, zero control-plane etcd/CNI/Ingress-controller sprawl.
+- **Built for hardware you control** — homelabs, Apple Silicon workstations, office servers, and small cloud VPSs working together as one fleet.
 
 ## Features
 
@@ -51,10 +57,14 @@ fleet quickstart
 fleet auth login --api https://fleetapi.example.com
 ```
 
-### 2. Declare your app in `fleet.yaml`
+### 2. Declare your stack in `fleet.yaml`
 
 ```yaml
 fleet: homelab
+
+databases:
+  db:
+    engine: postgres@16
 
 services:
   api:
@@ -63,9 +73,11 @@ services:
     container_port: 8080
     resources: { ram: 256Mi, cpu: 0.5 }
     health: { path: /health }
+    secrets: [API_KEY]
+    uses: [db]
 ```
 
-To get started with a prebuilt image before enabling a builder node, replace `build: .` with `image: nginx:1.27-alpine` and `container_port: 80`.
+> First time on a new fleet? Start with a prebuilt image (`image: nginx:1.27-alpine`, `container_port: 80`) to verify pairing and routing before enabling a builder node.
 
 ### 3. Validate, deploy, and observe
 
@@ -124,6 +136,71 @@ flowchart LR
 | **Elixir** | `mix.exs` (Phoenix releases and internal OTP workers) |
 | **Static sites** | `index.html` served via Nginx |
 
+## CLI cheat sheet
+
+| Command | Purpose |
+| --- | --- |
+| `fleet quickstart` | Sign in, pair a node, and deploy a sample app |
+| `fleet init` | Detect your stack and generate `Dockerfile` + `fleet.yaml` |
+| `fleet validate` | Lint manifest syntax, ports, and placement rules |
+| `fleet changes <svc>` | Preview local snapshot diffs without uploading |
+| `fleet up` / `fleet deploy <svc>` | Apply manifest and build/deploy services |
+| `fleet logs <svc> --follow` | Stream build and container logs |
+| `fleet status` / `fleet where <svc>` | Inspect node health and placement decisions |
+| `fleet secrets set KEY` | Store an encrypted secret without echoing its value |
+| `fleet domains add <svc> <host>` | Attach and verify a custom HTTPS domain |
+| `fleet db ...` | Manage PostgreSQL/Redis backups, restores, replicas, and failover |
+
+See [`cli/README.md`](cli/README.md) for the complete command reference.
+
+## Repository layout
+
+```text
+fleet-os/
+├── control-plane/             # Fastify API & orchestration (Community Licence)
+│   └── src/
+│       ├── api/               # REST & SSE routes (services, agents, builds, secrets, domains)
+│       ├── build/             # Delegated build planner, BuildKit gateway, manifest assembly
+│       ├── databases/         # Managed Postgres/Redis lifecycle, backups, replicas, failover
+│       ├── db/                # Drizzle schema & additive SQL migrations
+│       ├── ingress/           # Reverse proxy & custom domain routing
+│       ├── manifest/          # fleet.yaml parser & validator
+│       ├── scheduler/         # Platform-aware placement & affinity scoring
+│       ├── secrets/           # Encrypted secret store
+│       └── tunnel/            # Control-plane side of outbound agent WSS tunnels
+│
+├── agent/                     # Go node agent (Apache-2.0)
+│   ├── cmd/
+│   │   ├── agent/             # Main node daemon
+│   │   ├── database-connector/# Scoped DB relay connector
+│   │   └── database-proxy/    # Local CLI tunnel proxy
+│   └── internal/
+│       ├── build/             # Isolated BuildKit executor & disk budget monitor
+│       ├── capability/        # Docker engine platform, CPU, RAM & disk probing
+│       ├── docker/            # Container lifecycle, digest pulls & DB runtime helpers
+│       ├── health/            # HTTP health probing & endpoint discovery
+│       ├── reconcile/         # Desired-state convergence loop
+│       ├── tunnel/            # Outbound WSS client
+│       └── upgrade/           # Checksum-verified, semver-safe self-updater
+│
+├── cli/                       # `fleet` CLI package (Apache-2.0)
+│   └── src/
+│       ├── commands/          # deploy, up, changes, logs, secrets, domains, db, status
+│       ├── detect.ts          # Framework detection dispatcher
+│       ├── bun.ts · deno.ts · elixir.ts · php.ts
+│       └── snapshot.ts        # Local source snapshot hashing & preview
+│
+├── dashboard/                 # React + Vite operator console (Apache-2.0)
+│   └── src/
+│       ├── pages/             # Overview, Nodes, Services, ServiceDetail, Databases, Secrets
+│       └── components/        # DeployProgress, ServiceSecrets, ServiceDomains, LogTerminal
+│
+├── www/                       # Marketing website & docs site
+├── deploy/                    # Production Docker Compose stack, Caddy, registry & upgrade.sh
+├── examples/demo-api/         # Minimal deployable sample service
+└── docs/                      # Architecture, self-hosting, specs, ADRs & runbooks
+```
+
 ## Current status & limits
 
 Fleet OS is built for developers and small teams operating hardware they control. We document limits plainly:
@@ -139,18 +216,6 @@ Fleet OS is built for developers and small teams operating hardware they control
 | **Multi-node DB failover** | Implemented with fenced promotion and opt-in auto-failover; live multi-node matrix still expanding |
 
 See the [delegated builds handover](docs/delegated-builds-handover.md) for verification evidence and open test coverage.
-
-## Repository layout
-
-| Path | Description |
-| --- | --- |
-| [`control-plane/`](control-plane/) | Fastify API, scheduler, build orchestrator, DB lifecycle, ingress proxy |
-| [`agent/`](agent/) | Go node agent, Docker reconciler, BuildKit runner, reverse tunnel, updater |
-| [`cli/`](cli/) | `fleet` CLI, `fleet init` detectors, manifest validation, local snapshot packer |
-| [`dashboard/`](dashboard/) | React + Vite operator console |
-| [`www/`](www/) | Website and documentation site |
-| [`deploy/`](deploy/) | Production Docker Compose stack and `upgrade.sh` |
-| [`examples/demo-api/`](examples/demo-api/) | Minimal deployable sample service |
 
 ## Documentation
 
@@ -179,5 +244,5 @@ Maintained by [Yaduraj Singh](https://github.com/YadurajManu). If Fleet OS is us
 
 ## License
 
-- `agent/`, `cli/`, and `dashboard/` are licensed under the [Apache License 2.0](LICENSE).
-- `control-plane/` is licensed under the [Fleet OS Community Licence](https://fleet.plastikworld.xyz/legal/licence).
+- [`agent/`](agent/), [`cli/`](cli/), and [`dashboard/`](dashboard/) are licensed under the [Apache License 2.0](LICENSE).
+- [`control-plane/`](control-plane/) is licensed under the [Fleet OS Community Licence](https://fleet.plastikworld.xyz/legal/licence).
