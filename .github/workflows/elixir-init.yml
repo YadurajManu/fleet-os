@@ -26,6 +26,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/apps"
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
             -v "$RUNNER_TEMP/apps:/apps" -w /apps elixir:1.18-slim sh -ec '
               mix new poller --sup
               mix local.hex --force
