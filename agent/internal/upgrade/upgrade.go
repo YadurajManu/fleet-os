@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -65,6 +66,79 @@ func ParseSums(body string) map[string]string {
 func isHex(s string) bool {
 	_, err := hex.DecodeString(s)
 	return err == nil
+}
+
+// ParsePublishedVersion reads an optional "# version=<semver>" header line
+// from SHA256SUMS. Returning "" means the control plane did not publish a
+// version claim, so callers fall back to checksum-only comparison.
+func ParsePublishedVersion(body string) string {
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "#"))
+		if strings.HasPrefix(strings.ToLower(trimmed), "version=") {
+			return strings.TrimSpace(trimmed[len("version="):])
+		}
+	}
+	return ""
+}
+
+// CompareSemver compares two strict v?MAJOR.MINOR.PATCH version strings.
+// Returns (0, false) if either string is not valid semver (e.g. "dev").
+func CompareSemver(a, b string) (int, bool) {
+	pa, okA := parseSemver(a)
+	pb, okB := parseSemver(b)
+	if !okA || !okB {
+		return 0, false
+	}
+	for i := 0; i < 3; i++ {
+		if pa[i] < pb[i] {
+			return -1, true
+		}
+		if pa[i] > pb[i] {
+			return 1, true
+		}
+	}
+	return 0, true
+}
+
+func parseSemver(raw string) ([3]int, bool) {
+	var out [3]int
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if s == "" {
+		return out, false
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return out, false
+	}
+	for i, part := range parts {
+		if part == "" {
+			return out, false
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return out, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+// AllowUpgrade prevents an older published semver build from silently
+// downgrading a newer manually installed agent. When either version is missing
+// or non-semver (such as "dev"), checksum-only behavior is preserved.
+func AllowUpgrade(runningVersion, publishedVersion string) (bool, string) {
+	cmp, ok := CompareSemver(publishedVersion, runningVersion)
+	if !ok {
+		return true, ""
+	}
+	if cmp < 0 {
+		return false, fmt.Sprintf("published version %s is older than running version %s", publishedVersion, runningVersion)
+	}
+	return true, ""
 }
 
 // Published returns the checksum for one binary name.

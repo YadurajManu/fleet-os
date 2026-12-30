@@ -246,3 +246,43 @@ func TestInstallStagedRefusesANonExecutableFile(t *testing.T) {
 		t.Fatal("a non-executable staged file should be refused, not installed")
 	}
 }
+
+func TestParsePublishedVersionAndAllowUpgrade(t *testing.T) {
+	body := "# version=v0.8.0\n" + strings.Repeat("a", 64) + "  fleet-agent-linux-amd64\n"
+	if got := ParsePublishedVersion(body); got != "v0.8.0" {
+		t.Fatalf("ParsePublishedVersion = %q, want v0.8.0", got)
+	}
+	// ParseSums must ignore the comment line.
+	if len(ParseSums(body)) != 1 {
+		t.Fatalf("ParseSums should keep only checksum lines, got %d", len(ParseSums(body)))
+	}
+	if got := ParsePublishedVersion(strings.Repeat("a", 64) + "  fleet-agent-linux-amd64\n"); got != "" {
+		t.Fatalf("expected empty version without header, got %q", got)
+	}
+
+	cases := []struct {
+		name    string
+		running string
+		pub     string
+		wantOK  bool
+	}{
+		{"newer patch", "0.8.0", "0.8.1", true},
+		{"newer minor", "0.8.9", "0.9.0", true},
+		{"newer major", "0.10.0", "1.0.0", true},
+		{"same version", "v0.8.0", "0.8.0", true},
+		{"refuse patch downgrade", "0.8.2", "0.8.1", false},
+		{"refuse minor downgrade", "0.9.0", "0.8.9", false},
+		{"refuse major downgrade", "1.0.0", "0.99.99", false},
+		{"allow when published has no version", "0.9.0", "", true},
+		{"allow dev running build", "dev", "0.8.0", true},
+		{"allow non-semver published", "0.8.0", "nightly", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, _ := AllowUpgrade(tc.running, tc.pub)
+			if ok != tc.wantOK {
+				t.Fatalf("AllowUpgrade(%q, %q) = %v, want %v", tc.running, tc.pub, ok, tc.wantOK)
+			}
+		})
+	}
+}

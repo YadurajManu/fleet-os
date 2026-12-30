@@ -562,6 +562,12 @@ func decideUpgrade(
 		return false, "no_build_for_this_platform", []any{"binary", binary}
 	}
 
+	publishedVersion := upgrade.ParsePublishedVersion(body)
+	if allowed, reason := upgrade.AllowUpgrade(Version, publishedVersion); !allowed {
+		log.Warn("refusing agent downgrade", "running_version", Version, "published_version", publishedVersion, "reason", reason)
+		return false, "downgrade_refused", []any{"running_version", Version, "published_version", publishedVersion}
+	}
+
 	st := upgrade.State{LastStaged: saved.UpgradeStaged, Attempts: saved.UpgradeAttempts}
 	switch upgrade.Decide(runningSum, publishedSum, st) {
 	case upgrade.UpToDate:

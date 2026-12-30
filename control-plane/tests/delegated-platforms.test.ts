@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  explainBuilderRejections,
   planPlatforms,
   selectBuilder,
   buildCpuLimit,
@@ -188,4 +189,30 @@ test('small builders need modest idle CPU but still preserve minimum memory', ()
   assert.equal(selectBuilder([small], 'linux/arm64', null)?.id, 'small')
   assert.equal(selectBuilder([{ ...small, freeCpu: 0 }], 'linux/arm64', null), undefined)
   assert.equal(selectBuilder([{ ...small, freeMemBytes: 1073741823 }], 'linux/arm64', null), undefined)
+})
+
+test('explainBuilderRejections reports exact per-node reasons', () => {
+  assert.deepEqual(explainBuilderRejections([], 'linux/amd64'), [
+    'no nodes registered in this fleet',
+  ])
+  const vps: Builder = {
+    ...builder('n1', 'linux/amd64'),
+    name: 'vps-1',
+    freeCpu: 0.5,
+    supportsCpuMillis: false,
+    freeMemBytes: 512 * 1048576,
+    buildDiskBytes: 20 * 1073741824,
+    buildDiskReserveBytes: 5 * 1073741824,
+    buildCacheFreeBytes: 9 * 1073741824,
+  }
+  const mac: Builder = {
+    ...builder('n2', 'linux/arm64'),
+    name: 'mac-1',
+    canBuild: false,
+    connected: false,
+  }
+  const lines = explainBuilderRejections([vps, mac], 'linux/amd64')
+  assert.equal(lines.length, 2)
+  assert.match(lines[0]!, /^mac-1: not build-capable\/opted in, agent tunnel disconnected, platform linux\/arm64 != linux\/amd64$/)
+  assert.match(lines[1]!, /^vps-1: free CPU 0\.50 insufficient for 1 slot\(s\) \(whole core required on older agent\), free memory 0\.5 GiB < 1\.0 GiB, disk headroom 4\.0 GiB < 20\.0 GiB budget/)
 })

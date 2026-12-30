@@ -14,7 +14,7 @@ import { containedContext, planBuilds } from './buildx.js'
 import { buildEvent, type BuildAssignment } from './protocol.js'
 import { signGrant } from './credentials.js'
 import { archivePath } from './transfers.js'
-import { buildCpuLimit, buildMemoryLimit, selectBuilder, type Builder } from './platforms.js'
+import { buildCpuLimit, buildMemoryLimit, explainBuilderRejections, selectBuilder, type Builder } from './platforms.js'
 import { mergeManifests } from './manifests.js'
 import {
   BuildUnavailableError,
@@ -287,6 +287,7 @@ export class AgentBuildRunner implements BuildRunner {
         const capacity = snapshot.nodes.find((x) => x.id === n.id)!
         return {
           id: n.id,
+          name: n.name,
           platform: n.platform,
           canBuild: n.canBuild && n.status === 'online' && !excluded.has(n.id) && (!req.target || n.buildTargets),
           connected: this.ctx.tunnels.has(n.id),
@@ -310,10 +311,16 @@ export class AgentBuildRunner implements BuildRunner {
         previous?.builderNodeId ?? null,
         this.ctx.config.ALLOW_QEMU_FALLBACK
       )
-      if (!builder)
-        throw new BuildUnavailableError(
-          `no build-capable ${job.platform} agent online with available CPU/memory/concurrency and disk budget plus reserve${req.target ? "; the builder must support build targets (upgrade its agent)" : ""}. Upgrade older agents to use fractional CPU shares when less than a whole core per build slot is available.`
+      if (!builder) {
+        const details = explainBuilderRejections(
+          pool,
+          job.platform,
+          this.ctx.config.ALLOW_QEMU_FALLBACK
         )
+        throw new BuildUnavailableError(
+          `no build-capable ${job.platform} agent online with available CPU/memory/concurrency and disk budget plus reserve${req.target ? '; the builder must support build targets (upgrade its agent)' : ''}. Details: ${details.join('; ')}.`
+        )
+      }
       const [assigned] = await tx
         .update(buildJobs)
         .set({
