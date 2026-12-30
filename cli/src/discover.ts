@@ -2,6 +2,7 @@ import { readdir, readFile, access } from 'node:fs/promises'
 import { basename, join, relative } from 'node:path'
 import { detect, type Detection } from './detect.js'
 import { safeDatabaseName } from './dbnames.js'
+import { mixDependencies } from './elixir.js'
 
 /**
  * Read a whole repository and say what it deploys.
@@ -75,7 +76,7 @@ const readJson = async (p: string): Promise<Record<string, unknown> | null> => {
 
 /** Directories that are never a service, whatever else they contain. */
 const IGNORED = new Set([
-  'node_modules', '.git', 'dist', 'build', 'target', 'vendor', '.next',
+  'node_modules', '.git', 'dist', 'build', 'target', 'vendor', '.next', '_build', 'deps',
   'coverage', '__pycache__', '.venv', 'venv', 'tmp', '.turbo', '.cache',
   // Parts of a project rather than projects of their own.
   //
@@ -123,6 +124,14 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 /** Every dependency name a directory declares, across ecosystems. */
 async function dependenciesOf(dir: string, detection: Detection): Promise<string[]> {
   const out: string[] = []
+
+  if (detection.framework === 'elixir' || detection.hasDockerfile) {
+    const deps = mixDependencies(await readText(join(dir, 'mix.exs')))
+    if (deps.has('postgrex')) out.push('postgres')
+    if (deps.has('myxql')) out.push('mysql')
+    if (deps.has('redix')) out.push('redis')
+    if (deps.has('mongodb_driver')) out.push('mongodb')
+  }
 
   if (detection.framework === 'php' || detection.hasDockerfile) {
     const composer = await readJson(join(dir, 'composer.json'))
@@ -381,7 +390,7 @@ export async function discover(root: string = process.cwd()): Promise<Discovery>
       dir: dir === '.' ? '.' : `./${relative(root, abs)}`,
       detection: d,
       env,
-      secrets,
+      secrets: [...new Set([...secrets, ...(d.requiredSecrets ?? [])])],
       gpu: gpu ? `depends on ${gpu}` : null,
       engines: ownEngines,
       // A model needs room; everything else gets a modest default the reader

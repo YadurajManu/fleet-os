@@ -2,6 +2,7 @@
 
 ## 0.33.0 — prepared, unpublished
 
+- Added Elixir and Phoenix release builds to `fleet init`, with internal OTP workers, Phoenix asset builds and runtime secret detection. A single nested service now keeps its own build directory.
 - Added PHP, Laravel and Symfony web app detection to `fleet init`, including Composer builds, Laravel Vite assets and database hints. Single-service manifests now include port 80 explicitly.
 - Added managed PostgreSQL and Redis replicas, read-only private endpoints, fenced promotion, and opt-in automatic failover controls.
 - Added .NET and ASP.NET Core detection to `fleet init`, including multi-stage Dockerfiles and internal worker manifests.

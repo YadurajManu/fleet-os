@@ -1213,7 +1213,9 @@ export const initCommand = {
     const { discover, manifestFromDiscovery } = await import('../discover.js')
     const found = await discover()
 
-    if (found.services.length > 1 || found.databases.length) {
+    // A lone service under apps/ also needs its own build directory.
+    const nested = found.services.length === 1 && found.services[0]!.dir !== '.'
+    if (nested || found.services.length > 1 || found.databases.length) {
       // Resolved before the plan is built, so the plan can state where the
       // data is going instead of describing a decision still to be made.
       const chosen = found.databases.length

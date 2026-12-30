@@ -136,6 +136,21 @@ fleet logs web --follow
 | `fleet validate [file]` | Lint and validate fleet.yaml placement rules |
 | `fleet open <svc>` | Open public service endpoint in browser |
 
+### Elixir and Phoenix
+
+Run `fleet init` for a Mix project with an application callback and a literal
+`app:` name. Fleet builds a production release and runs it as an unprivileged
+user. Phoenix defaults to port 4000 and runs `mix assets.deploy` when the alias
+is present. Other supervised OTP applications are marked internal.
+
+- Fleet reads the Elixir major and minor version from `.elixir-version`,
+  `.tool-versions` or a simple Mix version requirement, falling back to 1.18.
+- If `config/runtime.exs` reads `SECRET_KEY_BASE`, set that secret in Fleet
+  before deploying. Set `PHX_HOST` to your public hostname when needed.
+- Check the database node and the generated `uses` entries. Run migrations
+  separately. Umbrellas with shared dependencies and custom release names
+  need a project-specific Dockerfile.
+
 ### PHP web apps
 
 Run `fleet init` in the project directory. Fleet looks for `public/index.php`

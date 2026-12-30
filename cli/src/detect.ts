@@ -11,6 +11,7 @@ import { readFile, access, readdir, stat } from 'node:fs/promises'
 import { join, basename } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { phpWebApp } from './php.js'
+import { mixApplication } from './elixir.js'
 
 export type Framework =
   | 'nextjs'
@@ -23,6 +24,7 @@ export type Framework =
   | 'ruby'
   | 'java'
   | 'php'
+  | 'elixir'
   | 'static'
   | 'unknown'
 
@@ -49,6 +51,8 @@ export type Detection = {
   hasDockerfile: boolean
   /** Worker services have no public listener and should not get an ingress host. */
   internal?: boolean
+  /** Runtime secret names read directly by application configuration. */
+  requiredSecrets?: string[]
 }
 
 const exists = async (path: string) => {
@@ -356,6 +360,17 @@ export async function detect(cwd: string = process.cwd()): Promise<Detection> {
     }
   }
 
+  const mix = await readText(join(cwd, 'mix.exs'))
+  if (mix) {
+    const app = mixApplication(
+      mix,
+      await readText(join(cwd, 'config/runtime.exs')) ?? '',
+      await readText(join(cwd, '.elixir-version')) ?? '',
+      await readText(join(cwd, '.tool-versions')) ?? '',
+    )
+    if (app) return app
+  }
+
   const pkg = await readJson(join(cwd, 'package.json'))
   // Laravel can have Vite too. A Composer file alone could be a library.
   for (const entry of ['public/index.php', 'index.php']) {
@@ -607,7 +622,7 @@ services:
   ${name}:
     ${build}
 ${d.internal ? '    internal: true\n' : ''}    placement: flexible
-    container_port: ${d.port}
+${d.requiredSecrets?.length ? `    secrets: [${d.requiredSecrets.join(', ')}]\n` : ''}    container_port: ${d.port}
     resources: { ram: 512Mi, cpu: 0.5 }
 ${d.healthPath ? `    health: { path: ${d.healthPath} }` : '    # Add a health check once a route returns 2xx.'}
     # domain: ${name}.yourdomain.dev

@@ -1,0 +1,51 @@
+name: Elixir release smoke test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cli/src/elixir.ts'
+      - '.github/workflows/elixir-init.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  releases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci && npm run build
+        working-directory: cli
+      - name: Generate a supervised worker and a Phoenix web app
+        run: |
+          mkdir "$RUNNER_TEMP/apps"
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$RUNNER_TEMP/apps:/apps" -w /apps elixir:1.18-slim sh -ec '
+              mix new poller --sup
+              mix local.hex --force
+              mix archive.install hex phx_new 1.8.1 --force
+              mix phx.new storefront --no-ecto --no-mailer --no-install
+            '
+          cd "$RUNNER_TEMP/apps"
+          echo 1.18 > storefront/.elixir-version
+          node "$GITHUB_WORKSPACE/cli/dist/index.js" init --yes
+          grep -q 'internal: true' fleet.yaml
+          grep -q SECRET_KEY_BASE fleet.yaml
+      - name: Build and start both generated releases
+        run: |
+          cd "$RUNNER_TEMP/apps"
+          docker build -t fleet-poller poller
+          docker build -t fleet-storefront storefront
+          docker run -d --name poller fleet-poller
+          docker run -d --name storefront -p 127.0.0.1:4000:4000 \
+            -e SECRET_KEY_BASE="$(openssl rand -hex 64)" fleet-storefront
+          trap 'docker logs poller; docker logs storefront' ERR
+          curl --retry 10 --retry-delay 2 --retry-all-errors --max-time 5 \
+            --fail --silent --show-error http://127.0.0.1:4000/ -o /dev/null
+          test "$(docker inspect -f '{{.State.Running}}' poller)" = true
