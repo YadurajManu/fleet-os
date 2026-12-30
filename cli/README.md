@@ -136,6 +136,22 @@ fleet logs web --follow
 | `fleet validate [file]` | Lint and validate fleet.yaml placement rules |
 | `fleet open <svc>` | Open public service endpoint in browser |
 
+### Bun
+
+Run `fleet init` in a Bun web app. Fleet recognizes Bun lockfiles, a Bun
+`packageManager`, `bunfig.toml` and Bun scripts. A standalone `Bun.serve`
+file also works without `package.json`. An existing Dockerfile takes priority.
+
+- Fleet uses `scripts.start` when available and runs `scripts.build` first if
+  present. Otherwise it looks for a server entry in the project root or `src/`,
+  including Hono and Elysia apps. The default port is 3000.
+- Commit `bun.lock` or `bun.lockb` for frozen installs. Pin an exact Bun release
+  with `packageManager` or `.bun-version`. The default image is `oven/bun:1`.
+- Bun-managed Vite and Next.js apps use Bun to build. Fleet serves Vite's
+  `dist/` with nginx and expects Next.js standalone output.
+- Check the port for apps with dynamic configuration. Packages that import
+  workspace siblings need a build context that includes those dependencies.
+
 ### Elixir and Phoenix
 
 Run `fleet init` for a Mix project with an application callback and a literal

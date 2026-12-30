@@ -12,6 +12,7 @@ import { join, basename } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { phpWebApp } from './php.js'
 import { mixApplication } from './elixir.js'
+import { detectBun } from './bun.js'
 
 export type Framework =
   | 'nextjs'
@@ -25,6 +26,7 @@ export type Framework =
   | 'java'
   | 'php'
   | 'elixir'
+  | 'bun'
   | 'static'
   | 'unknown'
 
@@ -94,17 +96,20 @@ const hasDep = (pkg: Record<string, unknown>, name: string): boolean => {
 
 // ── Dockerfile templates ────────────────────────────────────────────────
 
-const NEXTJS_DOCKERFILE = `# syntax=docker/dockerfile:1
-# --- Build ---
-FROM node:22-alpine AS builder
+const NPM_BUILD = `FROM node:22-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY . .
-RUN npm run build
+RUN npm run build`
+
+const NEXTJS_DOCKERFILE = (bunBuild?: string) => `# syntax=docker/dockerfile:1
+# --- Build ---
+${bunBuild ?? NPM_BUILD}
+RUN mkdir -p public
 
 # --- Run ---
-FROM node:22-alpine AS runner
+FROM node:22-${bunBuild ? 'bookworm-slim' : 'alpine'} AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=builder /app/.next/standalone ./
@@ -114,14 +119,9 @@ EXPOSE 3000
 CMD ["node", "server.js"]
 `
 
-const VITE_DOCKERFILE = `# syntax=docker/dockerfile:1
+const VITE_DOCKERFILE = (build = NPM_BUILD) => `# syntax=docker/dockerfile:1
 # --- Build ---
-FROM node:22-alpine AS builder
-WORKDIR /app
-COPY package*.json ./
-RUN --mount=type=cache,target=/root/.npm npm ci
-COPY . .
-RUN npm run build
+${build}
 
 # --- Serve ---
 FROM nginx:1.27-alpine
@@ -420,28 +420,34 @@ export async function detect(cwd: string = process.cwd()): Promise<Detection> {
   const springBoot = await detectSpringBoot(cwd)
   if (springBoot) return springBoot
 
+  const entries = await readdir(cwd, { withFileTypes: true }).catch(() => [])
+  const next = pkg && hasDep(pkg, 'next')
+  const vite = pkg && ['vite', '@vitejs/plugin-react', '@sveltejs/vite-plugin-svelte'].some(dep => hasDep(pkg, dep))
+  const bun = await detectBun(cwd, pkg, entries, Boolean(next || vite))
+  if (bun.service) return bun.service
+
   // ── Node-based frameworks ──
   if (pkg) {
     // Next.js
-    if (hasDep(pkg, 'next')) {
+    if (next) {
       return {
         framework: 'nextjs',
-        label: 'Next.js',
+        label: bun.build ? 'Next.js (Bun)' : 'Next.js',
         port: 3000,
         healthPath: '/',
-        dockerfile: NEXTJS_DOCKERFILE,
+        dockerfile: NEXTJS_DOCKERFILE(bun.build),
         hasDockerfile: false,
       }
     }
 
     // Vite / React / Vue / Svelte / SvelteKit
-    if (hasDep(pkg, 'vite') || hasDep(pkg, '@vitejs/plugin-react') || hasDep(pkg, '@sveltejs/vite-plugin-svelte')) {
+    if (vite) {
       return {
         framework: 'vite',
-        label: 'Vite',
+        label: bun.build ? 'Vite (Bun)' : 'Vite',
         port: 80,
         healthPath: '/',
-        dockerfile: VITE_DOCKERFILE,
+        dockerfile: VITE_DOCKERFILE(bun.build),
         hasDockerfile: false,
       }
     }
@@ -540,7 +546,6 @@ export async function detect(cwd: string = process.cwd()): Promise<Detection> {
   // Only select an unambiguous executable project. A class library is not a
   // service, and guessing between several root projects can generate a cleanly
   // building container that starts the wrong application.
-  const entries = await readdir(cwd, { withFileTypes: true }).catch(() => [])
   const projects = entries
     .filter((entry) => entry.isFile() && entry.name.endsWith('.csproj'))
     .map((entry) => entry.name)
