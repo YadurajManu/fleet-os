@@ -1,168 +1,183 @@
 <div align="center">
-  <img src="docs/assets/social-preview.svg" alt="Fleet OS" width="100%" />
 
 # Fleet OS
 
-### Deploy to the hardware you already own.
+**Deploy containers and databases to the hardware you already own.**
 
-An open-source platform for building and running Linux containers across your Macs, Linux machines, and VPSs—even behind NAT.
+An open-source platform for building, placing, and running Linux workloads across Macs, Linux machines, and VPSs — even behind NAT.
 
-[Get started](#get-started) · [Architecture](docs/ARCHITECTURE.md) · [Self-hosting](docs/self-hosting.md) · [Docs index](docs/README.md) · [Documentation](https://fleet.plastikworld.xyz) · [Contribute](CONTRIBUTING.md)
+[Quickstart](#quickstart) · [Features](#features) · [Architecture](#how-it-works) · [Languages](#supported-languages) · [Self-hosting](#documentation) · [Contributing](#contributing)
 
 [![CI](https://github.com/YadurajManu/fleet-os/actions/workflows/ci.yml/badge.svg)](https://github.com/YadurajManu/fleet-os/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@yadurajfleetos/cli)](https://www.npmjs.com/package/@yadurajfleetos/cli)
-[![Apache-2.0 license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20Community-blue.svg)](#license)
 
 </div>
 
-Fleet OS connects your machines to one control plane. Declare an app in `fleet.yaml`, deploy with the CLI or a connected GitHub repository, and route public HTTPS traffic through the node's outbound tunnel. Opted-in nodes can build images as well as run them.
+---
 
-**For developers and small teams running apps on hardware they control:** a homelab, an Apple Silicon workstation, or a mix of ARM and x86 machines. You manage the machines, their availability, and their backups; Fleet coordinates builds, placement, and routing.
+Fleet OS connects your machines to a single control plane. Declare your app and databases in `fleet.yaml`, deploy from the CLI or GitHub, and serve public HTTPS traffic over outbound agent tunnels — no inbound router ports required on worker nodes.
 
-![Fleet OS dashboard showing nodes and workloads](docs/assets/dashboard-nodes.png)
+## Features
 
-## What you can do
+| Capability | What it gives you |
+| --- | --- |
+| **NAT-friendly agents** | Agents open outbound WSS connections to the control plane. Worker nodes need no inbound port forwarding. |
+| **Multi-arch delegated builds** | Opt-in BuildKit workers build on your own `amd64`, `arm64`, and `arm/v7` nodes with CPU, memory, concurrency, and monitored disk limits. |
+| **Zero-config `fleet init`** | Auto-detects 12+ stacks and generates production Dockerfiles and `fleet.yaml` manifests automatically. |
+| **Managed PostgreSQL & Redis** | Provision databases with encrypted backups, WAL/PITR restore, replicas, read-only endpoints, fenced promotion, and opt-in auto-failover. |
+| **Names-only secret store** | Encrypted at rest and entered via CLI without echoing. The dashboard tracks readiness (`missing`, `service`, `fleet`, `unused`) without ever exposing values. |
+| **Custom domains & HTTPS** | Every public service gets a permanent Fleet URL plus DNS-verified custom domains with Caddy on-demand TLS. |
+| **Local snapshot provenance** | Preview exact file changes against the last successful release with `fleet changes` and deploy uncommitted local edits without pushing to Git. |
+| **One operator plane** | Inspect placement decisions, build logs, live container tails, node health, and audit history across CLI and dashboard. |
 
-- **Use machines behind NAT.** Agents open outbound WSS connections; worker nodes need no inbound router port forwarding. Your public control plane and registry still need reachable endpoints.
-- **Build on your nodes.** Delegated builds use an opted-in agent's BuildKit worker, with CPU, memory, concurrency, and monitored disk limits. Keep the control-plane Buildx runner as an explicit fallback.
-- **Place Linux containers across ARM and x86.** Scheduling uses Docker engine platforms and capacity, image manifests, placement constraints, and reliability. Builders prefer native execution; QEMU fallback is off by default.
-- **Keep state where it belongs.** Pin databases and named volumes to their node. Flexible services can be rescheduled when another eligible node exists.
-- **Operate from one place.** Inspect placement decisions, deployments, log streams, and node health from the CLI and dashboard. Store runtime and build secrets in Fleet's encrypted secret store.
+## Quickstart
 
-## Get started
+**Prerequisites**
 
-Before starting, you need:
+- A reachable Fleet control plane, registry, and HTTPS ingress (for self-hosting, see [Self-hosting](docs/self-hosting.md)).
+- At least one machine running Docker with a **Linux container engine** (Docker Desktop on macOS/Windows; native Windows containers are not supported).
 
-- A reachable Fleet control plane and configured registry/HTTPS ingress. The public endpoint needs a host; using hardware you own does not make that hosting free.
-- One machine running Docker with a **Linux container engine**. Windows and macOS use Docker Desktop; native Windows containers are not supported.
-- An agent paired to that machine. A build-capable node is needed only when building source; the first example below uses a prebuilt image.
-
-To operate your own control plane, start with [self-hosting](docs/self-hosting.md).
-
-### 1. Install the CLI and connect
+### 1. Install the CLI and pair a node
 
 ```sh
 npm install -g @yadurajfleetos/cli
 fleet quickstart
 ```
 
-Run this from a directory where you want the `fleet-quickstart` sample folder created. Quickstart signs in if needed, pairs a machine if the fleet has no online node, and deploys a prebuilt Nginx sample. When pairing, run the printed one-time installer command on the target machine while quickstart waits. For a self-hosted control plane, sign in first with `fleet auth login --api https://fleetapi.example.com`. For Windows service installation, follow [agent setup](docs/agent-delegated-builds.md#enable-a-node-as-a-builder).
+`fleet quickstart` signs you in, pairs a machine if no node is online, and deploys a sample Nginx service. For a self-hosted control plane, authenticate first:
 
-### 2. Deploy a small app
+```sh
+fleet auth login --api https://fleetapi.example.com
+```
 
-Create `fleet.yaml` in an empty directory. Change `homelab` to your fleet's name:
+### 2. Declare your app in `fleet.yaml`
 
 ```yaml
 fleet: homelab
+
 services:
-  hello:
-    image: nginx:1.27-alpine
+  api:
+    build: .
     placement: flexible
-    container_port: 80
-    resources: { ram: 128Mi, cpu: 0.2 }
-    health: { path: / }
+    container_port: 8080
+    resources: { ram: 256Mi, cpu: 0.5 }
+    health: { path: /health }
 ```
+
+To get started with a prebuilt image before enabling a builder node, replace `build: .` with `image: nginx:1.27-alpine` and `container_port: 80`.
+
+### 3. Validate, deploy, and observe
 
 ```sh
-fleet validate
-fleet up --yes
-fleet services
-fleet open hello
+fleet init                 # optional: generate Dockerfile + fleet.yaml
+fleet validate             # lint manifest and placement rules
+fleet up --yes             # apply and deploy
+fleet logs api --follow    # stream build and container logs
+fleet open api             # open the public HTTPS URL
 ```
 
-This is the first-deploy check: a prebuilt image establishes that pairing, scheduling, and routing work before you configure a builder. `fleet up` prints the placement and release result; open the URL it returns only after the deployment reports running. DNS and ingress must be configured for that URL to be reachable. See the same [prebuilt-image quickstart on the website](https://fleet.plastikworld.xyz/docs).
+After editing locally, run `fleet changes api` to compare included files against the last running release, then `fleet deploy api` to roll out the new snapshot.
 
-### 3. Build your own app
-
-[Enable a builder node](docs/agent-delegated-builds.md#enable-a-node-as-a-builder), including its disk reserve and Buildx prerequisites. Put a Dockerfile in your app directory and replace `image:` with `build: .` in the manifest. Set `container_port` and the health path to match your app.
-
-```sh
-fleet apply
-fleet deploy hello --yes
-fleet logs hello --follow
-```
-
-After editing the app, run `fleet changes hello` to preview included files against the last successful release, then `fleet deploy hello` to upload and roll out the new local snapshot. No GitHub push is required. `fleet deployments hello` shows its fingerprint, file-change counts, node, and image digest. Local deploys include uncommitted edits; a connected GitHub repository instead uses an exact commit and repository-scoped source credentials for webhook builds. See the [manifest reference](docs/fleet-yaml-spec.md) for databases, secrets, health checks, and placement, and the [build guide](docs/agent-delegated-builds.md) for platform selection and registry setup.
-
-**Release note:** this README describes current main. The [npm CLI](https://www.npmjs.com/package/@yadurajfleetos/cli) and [agent releases](https://github.com/YadurajManu/fleet-os/releases) are versioned separately and may lag main. Check their release notes before assuming an installed binary contains a new feature.
+> **Release note:** This README documents current `main`. The [npm CLI](https://www.npmjs.com/package/@yadurajfleetos/cli) and [agent releases](https://github.com/YadurajManu/fleet-os/releases) are versioned separately and may lag `main`.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  User[CLI / dashboard / GitHub] --> CP[Control plane]
+  User[CLI / Dashboard / GitHub] --> CP[Control plane]
   CP --> DB[(Postgres + Redis)]
   Agent[Go agent] -->|outbound WSS| CP
-  CP -.->|build assignment over existing tunnel| Agent
+  CP -.->|build & reconcile over tunnel| Agent
   Agent --> Builder[Opt-in BuildKit worker]
   Builder -->|scoped push credential| Gateway[Direct TLS build gateway]
   Gateway --> Registry[Private registry]
   Agent -->|pull immutable digest| Registry
-  Agent --> App[Linux app containers]
+  Agent --> App[Linux containers & DBs]
   Visitor[Public HTTPS traffic] --> Edge[Caddy / ingress]
   Edge --> CP
-  CP -.->|request over existing tunnel| Agent
+  CP -.->|request over tunnel| Agent
 ```
 
-The control plane coordinates durable build jobs and placement. In agent mode, BuildKit runs on the selected node; the control plane retains registry-only manifest inspection/assembly and an optional local-build fallback. Build and runtime nodes may differ.
+- **Control plane** owns desired state, scheduling, durable build jobs, secret encryption, ingress routing, and audit logs.
+- **Agents** run outbound from your hardware, reconcile Docker state, enforce health checks, and optionally execute isolated BuildKit builds.
+- **Build & runtime nodes can differ.** Multi-platform planning and digest-pinned deployment ensure every node pulls the exact image it was built for.
 
-[Read the architecture →](docs/ARCHITECTURE.md)
+[Read the full architecture guide →](docs/ARCHITECTURE.md)
 
-## Current status and limits
+## Supported languages
 
-Delegated builds are implemented on main. A production rollout on one Apple Silicon Mac verified real frontend/API builds, digest-based deployment, scoped registry rejection, a 512 MiB layer push, and cancellation cleanup. **The full release test matrix is unfinished.** The [deployment handover](docs/delegated-builds-handover.md) records evidence and remaining work.
+`fleet init` detects your project and generates a production Dockerfile automatically (an existing `Dockerfile` always takes priority):
 
-| Area | Current scope |
+| Stack | Detected signals |
 | --- | --- |
-| Linux containers | `linux/amd64`, `linux/arm64`, `linux/arm/v7` platform model |
-| macOS agent | Darwin arm64/amd64 builds; Apple Silicon Docker Desktop rollout exercised |
-| Linux agent | amd64/arm64/armv7 builds; mixed-node delegated rollout not verified in the latest run |
-| Windows agent | amd64 build and service/update implementation; Windows runtime remains unverified |
-| Multi-platform builds | Planning and manifest assembly implemented; latest production run used one arm64 builder |
-| Availability | Stateful, single-control-plane design; pinned data does not automatically replicate |
-| Resource limits | CPU/memory limits plus a monitored disk budget that can briefly overshoot |
+| **Node.js / Next.js / Vite** | `package.json`, standalone Next.js, Vite static builds |
+| **Bun** | `bun.lock` / `bun.lockb`, `bunfig.toml`, Hono, Elysia, `Bun.serve` |
+| **Deno** | `deno.json` / `deno.jsonc`, `deno.lock`, Fresh, Oak, Hono, `Deno.serve` |
+| **Python** | `requirements.txt`, `pyproject.toml` (FastAPI, Django, Flask) |
+| **Go** | `go.mod` |
+| **Rust** | `Cargo.toml` |
+| **.NET** | `*.csproj` (ASP.NET Core web apps and internal workers) |
+| **Ruby** | `Gemfile` (Rails and Rack apps with PostgreSQL detection) |
+| **Java** | Maven / Gradle Spring Boot projects |
+| **PHP** | `public/index.php` / `index.php` (Laravel, Symfony, plain PHP) |
+| **Elixir** | `mix.exs` (Phoenix releases and internal OTP workers) |
+| **Static sites** | `index.html` served via Nginx |
 
-Docker Desktop deployments require named volumes and reject bind mounts and host networking. An image for a different architecture is not eligible by default; execution emulation and build-time QEMU fallback are separate opt-ins. The direct build-upload hostname needs working TLS and must avoid proxies with incompatible upload limits.
+## Current status & limits
 
-## Explore the project
+Fleet OS is built for developers and small teams operating hardware they control. We document limits plainly:
 
-The source is organized by running component: [`control-plane/`](control-plane/), [`agent/`](agent/), [`cli/`](cli/), [`dashboard/`](dashboard/), and [`www/`](www/). Start with [`examples/demo-api/`](examples/demo-api/) for a small deployable project; [`deploy/`](deploy/) and [`fleet-up.sh`](fleet-up.sh) cover production Compose and local startup respectively. Marketing source and exports live in [`assets/marketing/`](assets/marketing/).
-
-| Start here | What it covers |
+| Area | Status on `main` |
 | --- | --- |
-| [Self-hosting](docs/self-hosting.md) | Control-plane installation and networking |
-| [Delegated builds](docs/agent-delegated-builds.md) | Builder setup, source/registry credentials, limits, compatibility |
-| [Database links and release migrations](docs/database-links.md) | Remote placement and PostgreSQL recovery |
-| [fleet.yaml reference](docs/fleet-yaml-spec.md) | Service and database declarations |
-| [Architecture](docs/ARCHITECTURE.md) | Components, deployment lifecycle, trust boundaries |
-| [CLI](cli/README.md) | Commands and operational workflows |
-| [Docs index](docs/README.md) | Guides, reference, architecture, and historical reports |
-| [Releasing](docs/RELEASING.md) | CLI and agent versioning, artifacts, checksums, and upgrade source |
-| [Updating](docs/updates.md) | Server backup and rollback, agent rollout, CLI upgrades, and the update center |
-| [Contributing](CONTRIBUTING.md) | Repository layout and development checks |
+| **Container platforms** | `linux/amd64`, `linux/arm64`, `linux/arm/v7` |
+| **macOS / Linux agents** | Cross-compiled binaries with systemd/launchd setup and semver-safe auto-upgrades |
+| **Windows agent** | `amd64` build and service support implemented; runtime verification still in progress |
+| **Control plane** | Stateful single-control-plane design; back up Postgres, registry data, and secrets master key |
+| **Docker Desktop** | Requires named volumes; bind mounts and host networking are rejected |
+| **Builder disk budget** | Monitored headroom + reserve polling (can briefly overshoot between checks) |
+| **Multi-node DB failover** | Implemented with fenced promotion and opt-in auto-failover; live multi-node matrix still expanding |
 
-## Help build Fleet OS
+See the [delegated builds handover](docs/delegated-builds-handover.md) for verification evidence and open test coverage.
 
-Try it on a machine you own and tell us what worked—or where setup stopped. Useful contributions include reproducible bug reports, installation improvements, example apps, and hardware verification with exact OS/Docker/agent versions.
+## Repository layout
+
+| Path | Description |
+| --- | --- |
+| [`control-plane/`](control-plane/) | Fastify API, scheduler, build orchestrator, DB lifecycle, ingress proxy |
+| [`agent/`](agent/) | Go node agent, Docker reconciler, BuildKit runner, reverse tunnel, updater |
+| [`cli/`](cli/) | `fleet` CLI, `fleet init` detectors, manifest validation, local snapshot packer |
+| [`dashboard/`](dashboard/) | React + Vite operator console |
+| [`www/`](www/) | Website and documentation site |
+| [`deploy/`](deploy/) | Production Docker Compose stack and `upgrade.sh` |
+| [`examples/demo-api/`](examples/demo-api/) | Minimal deployable sample service |
+
+## Documentation
+
+| Guide | What it covers |
+| --- | --- |
+| [Self-hosting](docs/self-hosting.md) | Control-plane installation, TLS, and networking |
+| [Delegated builds](docs/agent-delegated-builds.md) | Builder config, source/registry credentials, disk limits |
+| [Database links & migrations](docs/database-links.md) | Remote placement, checkpointed migrations, recovery |
+| [`fleet.yaml` reference](docs/fleet-yaml-spec.md) | Services, databases, secrets, health checks, placement |
+| [Architecture](docs/ARCHITECTURE.md) | System design, deployment lifecycle, trust boundaries |
+| [CLI guide](cli/README.md) | Commands, flags, and operational workflows |
+| [Updating](docs/updates.md) | Server backup/rollback, agent rollout, CLI upgrades |
+| [Releasing](docs/RELEASING.md) | Versioning, cross-compilation, checksums |
+| [Docs index](docs/README.md) | Complete index of guides, ADRs, and reports |
+
+## Contributing
+
+Try Fleet OS on hardware you own and share what worked — or where setup stopped.
 
 - [Report a bug](https://github.com/YadurajManu/fleet-os/issues/new?template=bug_report.yml)
 - [Request a feature](https://github.com/YadurajManu/fleet-os/issues/new?template=feature_request.yml)
 - [Report hardware compatibility](https://github.com/YadurajManu/fleet-os/issues/new?template=hardware_support.yml)
-- [Read contribution guidelines](CONTRIBUTING.md)
+- [Read the contributing guide](CONTRIBUTING.md)
 
-Maintained by [Yaduraj Singh](https://github.com/YadurajManu).
-
-If Fleet is useful to you, ⭐ star the repository or watch releases to follow its progress.
-
-<a href="https://www.star-history.com/?repos=YadurajManu%2Ffleet-os&type=date&legend=bottom-right">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=YadurajManu/fleet-os&type=date&theme=dark&legend=bottom-right" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=YadurajManu/fleet-os&type=date&legend=bottom-right" />
-    <img alt="Fleet OS Star History Chart" src="https://api.star-history.com/chart?repos=YadurajManu/fleet-os&type=date&legend=bottom-right" />
-  </picture>
-</a>
+Maintained by [Yaduraj Singh](https://github.com/YadurajManu). If Fleet OS is useful to you, star the repository or watch releases to follow progress.
 
 ## License
 
-The Fleet OS agent (`agent/`), CLI (`cli/`), and dashboard (`dashboard/`) are licensed under the [Apache License 2.0](LICENSE).
-The Apache License does not change the control plane's terms: `control-plane/` remains under the [Fleet OS Community Licence](https://fleet.plastikworld.xyz/legal/licence).
+- `agent/`, `cli/`, and `dashboard/` are licensed under the [Apache License 2.0](LICENSE).
+- `control-plane/` is licensed under the [Fleet OS Community Licence](https://fleet.plastikworld.xyz/legal/licence).
