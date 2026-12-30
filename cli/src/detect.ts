@@ -13,6 +13,7 @@ import { parse as parseYaml } from 'yaml'
 import { phpWebApp } from './php.js'
 import { mixApplication } from './elixir.js'
 import { detectBun } from './bun.js'
+import { detectDeno } from './deno.js'
 
 export type Framework =
   | 'nextjs'
@@ -27,6 +28,7 @@ export type Framework =
   | 'php'
   | 'elixir'
   | 'bun'
+  | 'deno'
   | 'static'
   | 'unknown'
 
@@ -421,6 +423,8 @@ export async function detect(cwd: string = process.cwd()): Promise<Detection> {
   if (springBoot) return springBoot
 
   const entries = await readdir(cwd, { withFileTypes: true }).catch(() => [])
+  const deno = await detectDeno(cwd, entries)
+  if (deno) return deno
   const next = pkg && hasDep(pkg, 'next')
   const vite = pkg && ['vite', '@vitejs/plugin-react', '@sveltejs/vite-plugin-svelte'].some(dep => hasDep(pkg, dep))
   const bun = await detectBun(cwd, pkg, entries, Boolean(next || vite))

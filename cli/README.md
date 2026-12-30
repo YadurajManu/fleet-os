@@ -136,6 +136,20 @@ fleet logs web --follow
 | `fleet validate [file]` | Lint and validate fleet.yaml placement rules |
 | `fleet open <svc>` | Open public service endpoint in browser |
 
+### Deno
+
+Run `fleet init` in a Deno web app. Fleet recognizes `deno.json`, `deno.jsonc`,
+`deno.lock` and standalone `Deno.serve` files without a config file. An
+existing Dockerfile takes priority.
+
+- Fleet recognizes Fresh, Oak and Hono imports and detects `tasks.build` and
+  `tasks.start`. When `tasks.start` is absent or uses `--watch`, Fleet runs the
+  detected entry file directly with `--allow-net --allow-env --allow-read`.
+- Commit `deno.lock` for frozen `deno cache --frozen` builds. Pin an exact
+  Deno release with `.deno-version`. The default image is `denoland/deno:2`.
+- The default port is 8000, overridden by a literal server port, `--port` flag
+  or `Deno.env.get("PORT")` fallback.
+
 ### Bun
 
 Run `fleet init` in a Bun web app. Fleet recognizes Bun lockfiles, a Bun
