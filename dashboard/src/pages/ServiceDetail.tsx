@@ -12,6 +12,7 @@ import { Bar, LinesSkeleton } from '../components/Skeleton'
 import Diagnose from '../components/Diagnose'
 import Backups from '../components/Backups'
 import ServiceDomains from '../components/ServiceDomains'
+import ServiceSecrets from '../components/ServiceSecrets'
 
 type Preview = {
   decision:
@@ -54,7 +55,9 @@ export default function ServiceDetail() {
   const serviceLoaded = Boolean(service)
 
   useEffect(() => {
-    if (serviceLoaded && hash === '#domains') document.getElementById('domains')?.scrollIntoView()
+    if (serviceLoaded && (hash === '#domains' || hash === '#secrets')) {
+      document.getElementById(hash.slice(1))?.scrollIntoView()
+    }
   }, [serviceLoaded, hash])
 
   /**
@@ -210,15 +213,9 @@ export default function ServiceDetail() {
 
       <ErrorNote error={actionError} />
 
-      {Boolean(service.buildSecretRefs?.length) && <Panel title="Build secrets">
-        <div className="p-5 space-y-3 text-sm">
-          <p>Required for this service’s image build: <strong>{service.buildSecretRefs!.join(', ')}</strong></p>
-          <p>Set values in the secret store before deploying. Fleet checks missing keys before starting the build.</p>
-          <code className="block font-mono text-xs break-all">fleet secrets import .env --service {service.name} --only {service.buildSecretRefs!.join(',')} --dry-run</code>
-          <p>Review the key names, then remove --dry-run to store them. Values remain hidden. Use BuildKit secret mounts in the Dockerfile; build arguments are public.</p>
-          <Link to="/secrets" className="underline">Manage stored secrets</Link>
-        </div>
-      </Panel>}
+      <div id="secrets" className="scroll-mt-24">
+        <ServiceSecrets service={service} canEdit={canEdit} />
+      </div>
       <div id="domains" className="scroll-mt-24">
         <ServiceDomains serviceId={service.id} canEdit={canEdit} />
       </div>

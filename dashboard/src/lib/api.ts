@@ -201,6 +201,7 @@ export type Service = {
    * finishes. So the dashboard cannot deploy such a service — there is nothing
    * on the server to build.
    */
+  secretRefs?: string[]
   buildSecretRefs?: string[]
   buildContext: string | null
   buildDockerfile?: string
