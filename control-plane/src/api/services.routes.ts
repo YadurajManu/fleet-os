@@ -8,6 +8,7 @@ import { z } from 'zod'
 import type { FastifyInstance } from 'fastify'
 import { services, serviceDomains, deployments, nodes, fleets, placementEvents } from '../db/schema.js'
 import { parseManifest, unresolvedNodes, ManifestError } from '../manifest/parse.js'
+import { diffManifest } from '../manifest/diff.js'
 import { syncManifest } from '../manifest/sync.js'
 import { place } from '../scheduler/placement.js'
 import { fleetSnapshot, toServiceSpec } from '../scheduler/snapshot.js'
@@ -83,6 +84,42 @@ export async function serviceRoutes(app: FastifyInstance) {
   )
 
   /** Dry run: validate without touching anything. */
+  app.post(
+    '/fleets/:fleetId/services/diff',
+    { preHandler: requireFleetPermission('service.read') },
+    async (req) => {
+      const body = z
+        .object({
+          manifest: z.string().min(1),
+          project: z
+            .string()
+            .regex(/^[a-z0-9]([a-z0-9-]{0,46}[a-z0-9])?$/)
+            .optional(),
+        })
+        .safeParse(req.body)
+      if (!body.success) throw ApiError.badRequest('missing_manifest', 'Send { manifest }')
+
+      let parsed
+      try {
+        parsed = parseManifest(body.data.manifest, body.data.project)
+      } catch (err) {
+        if (err instanceof ManifestError) {
+          throw ApiError.unprocessable('invalid_manifest', 'fleet.yaml is not valid', err.issues)
+        }
+        throw err
+      }
+
+      const { fleetId } = req.params as { fleetId: string }
+      const [existing, fleetNodes] = await Promise.all([
+        db.select().from(services).where(eq(services.fleetId, fleetId)),
+        db.select({ id: nodes.id, name: nodes.name }).from(nodes).where(eq(nodes.fleetId, fleetId)),
+      ])
+      const nodeNameById = new Map(fleetNodes.map((n) => [n.id, n.name]))
+      const diff = diffManifest(parsed, existing, nodeNameById, body.data.project)
+      return { fleet: parsed.fleet, ...diff }
+    }
+  )
+
   app.post(
     '/fleets/:fleetId/services/validate',
     { preHandler: requireFleetPermission('service.read') },

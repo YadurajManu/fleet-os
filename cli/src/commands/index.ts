@@ -5,6 +5,7 @@ import { nodesCommand } from './nodes.js'
 import { statusCommand, eventsCommand } from './status.js'
 import { alertsCommand } from './alerts.js'
 import { configCommand, useCommand } from './config.js'
+import { diffCommand } from './diff.js'
 import { doctorCommand } from './doctor.js'
 import { updatesCommand } from './updates.js'
 import { upCommand } from './up.js'
@@ -64,6 +65,7 @@ export const commands: Record<string, Command> = {
   explain: explainCommand,
   validate: validateCommand,
   apply: applyCommand,
+  diff: diffCommand,
   status: statusCommand,
   nodes: nodesCommand,
   services: servicesCommand,
