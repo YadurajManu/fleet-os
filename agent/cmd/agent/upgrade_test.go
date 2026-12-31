@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fleet-os/fleet-os/agent/internal/client"
@@ -65,6 +67,60 @@ func testState(t *testing.T, dir string) (*state.State, string) {
 
 func quietLog() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func TestReleaseManifestPreventsDowngrade(t *testing.T) {
+	for _, tool := range []string{"make", "shasum"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("release tooling unavailable: %s", tool)
+		}
+	}
+
+	// Exercise the release recipe itself so a missing header cannot silently
+	// turn version checks off for every newly published build.
+	dist := t.TempDir()
+	name := upgrade.BinaryName(runtime.GOOS, runtime.GOARCH)
+	if err := os.WriteFile(filepath.Join(dist, name), []byte("release build"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("make", "-C", "../..", "checksums", "OUT="+dist, "VERSION=1.2.3")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make checksums: %v\n%s", err, out)
+	}
+
+	var downloads atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/agent/desired-state", func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"agent_auto_upgrade":true}`)
+	})
+	mux.HandleFunc("/install/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/install/"+name {
+			downloads.Add(1)
+		}
+		http.ServeFile(w, r, filepath.Join(dist, filepath.Base(r.URL.Path)))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	api := client.New(srv.URL, "flt_x")
+	dir := t.TempDir()
+	st, path := testState(t, dir)
+	original := Version
+	defer func() { Version = original }()
+
+	Version = "1.2.4"
+	restart, reason, _ := decideUpgrade(context.Background(), api, st, path, quietLog())
+	if restart || reason != "downgrade_refused" || downloads.Load() != 0 {
+		t.Fatalf("expected refusal before download, got restart=%v reason=%s downloads=%d", restart, reason, downloads.Load())
+	}
+	if _, err := os.Stat(filepath.Join(dir, upgrade.StagedName)); !os.IsNotExist(err) {
+		t.Fatal("downgrade left a staged binary")
+	}
+
+	Version = "1.2.2"
+	restart, reason, _ = decideUpgrade(context.Background(), api, st, path, quietLog())
+	if !restart || reason != "staged" || downloads.Load() != 1 {
+		t.Fatalf("expected verified upgrade, got restart=%v reason=%s downloads=%d", restart, reason, downloads.Load())
+	}
 }
 
 func TestCheckForUpgradeStagesAVerifiedBuild(t *testing.T) {

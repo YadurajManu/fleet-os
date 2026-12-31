@@ -1,4 +1,5 @@
 VERSION ?= 0.8.0
+export VERSION
 LDFLAGS := -s -w -X main.Version=$(VERSION)
 OUT     := dist
 
@@ -6,7 +7,7 @@ OUT     := dist
 # a Pi running Raspberry Pi OS and on an Alpine VPS without asking questions.
 GO_BUILD = CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)"
 
-.PHONY: all build test vet fmt clean dist checksums
+.PHONY: all build test vet fmt clean dist checksums check-release-version
 
 all: vet test build
 
@@ -22,8 +23,13 @@ vet:
 fmt:
 	gofmt -l -w .
 
+# Only publish versions the agent can compare. Local builds can still use dev.
+check-release-version:
+	@awk 'BEGIN { exit !(ENVIRON["VERSION"] ~ /^v?[0-9]+\.[0-9]+\.[0-9]+$$/) }' || \
+		{ echo "Release VERSION must be X.Y.Z or vX.Y.Z" >&2; exit 1; }
+
 ## dist cross-compiles every architecture the control plane schedules onto.
-dist:
+dist: check-release-version
 	@mkdir -p $(OUT)
 	@rm -f $(OUT)/*
 	GOOS=linux   GOARCH=arm64        $(GO_BUILD) -o $(OUT)/fleet-agent-linux-arm64       ./cmd/agent
@@ -35,8 +41,14 @@ dist:
 	@$(MAKE) checksums
 	@ls -lh $(OUT)
 
-checksums:
-	@cd $(OUT) && shasum -a 256 fleet-agent-* > SHA256SUMS
+# Publish the linker version and hashes together, even when regenerating in place.
+checksums: check-release-version
+	@set -eu; cd "$(OUT)"; \
+		tmp=$$(mktemp .SHA256SUMS.XXXXXX); \
+		trap 'rm -f "$$tmp"' EXIT; \
+		{ printf '# version=%s\n' "$$VERSION"; shasum -a 256 fleet-agent-*; } > "$$tmp"; \
+		chmod 644 "$$tmp"; \
+		mv "$$tmp" SHA256SUMS
 
 clean:
 	rm -rf $(OUT)
