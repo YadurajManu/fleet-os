@@ -3,6 +3,7 @@ import { authCommand } from './auth.js'
 import { databasesCommand } from './databases.js'
 import { nodesCommand } from './nodes.js'
 import { statusCommand, eventsCommand } from './status.js'
+import { watchCommand } from './watch.js'
 import { alertsCommand } from './alerts.js'
 import { configCommand, useCommand } from './config.js'
 import { diffCommand } from './diff.js'
@@ -68,6 +69,7 @@ export const commands: Record<string, Command> = {
   apply: applyCommand,
   diff: diffCommand,
   status: statusCommand,
+  watch: watchCommand,
   nodes: nodesCommand,
   services: servicesCommand,
   deploy: deployCommand,
