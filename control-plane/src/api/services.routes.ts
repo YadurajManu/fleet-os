@@ -271,8 +271,18 @@ export async function serviceRoutes(app: FastifyInstance) {
     { preHandler: requireServicePermission('logs.read') },
     async (req) => {
       const { service } = await loadService(app, req.params as { serviceId: string })
-      const query = z.object({ node: z.string().uuid().optional() }).parse(req.query ?? {})
-      return readServiceLogs(app.ctx, service, query.node)
+      const query = z
+        .object({
+          node: z.string().uuid().optional(),
+          deployment: z.string().uuid().optional(),
+          previous: z.enum(['true', 'false', '1', '0']).optional(),
+        })
+        .parse(req.query ?? {})
+      const previous = query.previous === 'true' || query.previous === '1'
+      return readServiceLogs(app.ctx, service, query.node, {
+        deploymentId: query.deployment,
+        previous,
+      })
     }
   )
 

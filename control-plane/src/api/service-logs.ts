@@ -22,33 +22,101 @@ export async function retainedBuildLogs(ctx: AppContext, serviceId: string, depl
   return entries
 }
 
+export type ServiceLogOptions = {
+  deploymentId?: string
+  previous?: boolean
+}
+
+export type ServiceLogDeployment = {
+  id: string
+  status: string
+  nodeId: string | null
+  nodeName: string | null
+  failureReason: string | null
+  finishedAt: Date | null
+}
+
+/**
+ * Pick the deployment whose logs should be returned.
+ * Pure helper so rollout selection logic is testable without a database.
+ */
+export function selectLogDeployment<T extends { id: string; status: string }>(
+  history: T[],
+  options: ServiceLogOptions = {}
+): T | undefined {
+  if (options.deploymentId) {
+    return history.find((d) => d.id === options.deploymentId)
+  }
+  if (options.previous) {
+    // Skip the active/in-flight row when looking for the previous rollout.
+    const activeIndex = history.findIndex((d) =>
+      ['queued', 'building', 'pushing', 'scheduling', 'deploying', 'running'].includes(d.status)
+    )
+    const candidates = activeIndex === 0 ? history.slice(1) : history
+    return candidates.find((d) => d.status === 'failed' || d.status === 'superseded')
+  }
+  return history[0]
+}
+
 /** Called after service authorization, by both the API and diagnosis tools. */
-export async function readServiceLogs(ctx: AppContext, service: { id: string; name: string; fleetId: string }, nodeId?: string) {
-  const [latest] = await ctx.db.select({
-    id: deployments.id, status: deployments.status, nodeId: deployments.nodeId,
-    nodeName: nodes.name, failureReason: deployments.failureReason, finishedAt: deployments.finishedAt,
-  }).from(deployments).leftJoin(nodes, eq(nodes.id, deployments.nodeId))
-    .where(eq(deployments.serviceId, service.id)).orderBy(desc(deployments.startedAt)).limit(1)
+export async function readServiceLogs(
+  ctx: AppContext,
+  service: { id: string; name: string; fleetId: string },
+  nodeId?: string,
+  options: ServiceLogOptions = {}
+) {
+  const history = await ctx.db
+    .select({
+      id: deployments.id,
+      status: deployments.status,
+      nodeId: deployments.nodeId,
+      nodeName: nodes.name,
+      failureReason: deployments.failureReason,
+      finishedAt: deployments.finishedAt,
+    })
+    .from(deployments)
+    .leftJoin(nodes, eq(nodes.id, deployments.nodeId))
+    .where(eq(deployments.serviceId, service.id))
+    .orderBy(desc(deployments.startedAt))
+    .limit(options.deploymentId ? 50 : 20)
+
+  const latest = selectLogDeployment(history, options)
+  if (options.deploymentId && !latest) {
+    throw ApiError.notFound('Deployment')
+  }
+
   const target = nodeId
     ? (await ctx.db.select({ id: nodes.id, name: nodes.name }).from(nodes)
       .where(and(eq(nodes.id, nodeId), eq(nodes.fleetId, service.fleetId))).limit(1))[0]
     : latest?.nodeId ? { id: latest.nodeId, name: latest.nodeName ?? 'unknown' } : null
   if (nodeId && !target) throw ApiError.notFound('Node in this fleet')
   const retained = async () => {
-    const build = await retainedBuildLogs(ctx, service.id, latest?.id)
+    const build = latest ? await retainedBuildLogs(ctx, service.id, latest.id) : await retainedBuildLogs(ctx, service.id)
     const lines = build.flatMap(entry => entry.text.split(/\r?\n/).filter(Boolean))
     if (latest?.failureReason) lines.push('Deployment failure: ' + cleanReason(latest.failureReason))
+    const label = options.previous ? 'previous deployment' : options.deploymentId ? `deployment ${options.deploymentId.slice(0, 8)}` : 'latest deployment'
     return {
-      service: service.name, node: target ?? null, deploymentId: latest?.id ?? null,
+      service: service.name,
+      node: target ?? null,
+      deploymentId: latest?.id ?? null,
+      status: latest?.status ?? null,
       capturedAt: build.length ? new Date(build[build.length - 1]!.at).toISOString() : latest?.finishedAt?.toISOString() ?? null,
-      available: lines.length > 0, lines, source: build.length ? 'build' : lines.length ? 'deployment' : 'none',
-      diagnostic: lines.length ? 'Retained output from the latest deployment; this is not a live container log.'
-        : !latest ? 'This service has no live deployment or retained build logs.'
+      available: lines.length > 0,
+      lines,
+      source: build.length ? 'build' : lines.length ? 'deployment' : 'none',
+      diagnostic: lines.length
+        ? `Retained output from the ${label}${latest?.status ? ` (${latest.status})` : ''}; this is not a live container log.`
+        : !latest
+          ? options.previous
+            ? 'No previous or failed deployment exists for this service.'
+            : 'This service has no live deployment or retained build logs.'
           : 'No retained logs or deployment failure are available. Build logs are retained for up to 24 hours.',
     }
   }
-  // The previous healthy container is not the output of the failed attempt.
-  if (!nodeId && latest?.status === 'failed') return retained()
+  // Explicit historical/previous queries and failed attempts must never borrow the live container's output.
+  if (options.previous || options.deploymentId || (!nodeId && latest?.status === 'failed')) {
+    return retained()
+  }
   if (!target) return retained()
   const hb = await ctx.heartbeats.last(target.id)
   const [sameNamed] = await ctx.db.select({ count: count() }).from(services)
@@ -57,8 +125,14 @@ export async function readServiceLogs(ctx: AppContext, service: { id: string; na
     (!entry.service_id && Number(sameNamed?.count ?? 0) === 1 && entry.service === service.name))
   if (!log) return retained()
   return {
-    service: service.name, node: { id: target.id, name: target.name }, deploymentId: latest?.id ?? null,
-    capturedAt: hb ? new Date(hb.at).toISOString() : null, available: true,
-    lines: log.text.split(/\r?\n/).filter(Boolean), source: 'container', diagnostic: null,
+    service: service.name,
+    node: { id: target.id, name: target.name },
+    deploymentId: latest?.id ?? null,
+    status: latest?.status ?? null,
+    capturedAt: hb ? new Date(hb.at).toISOString() : null,
+    available: true,
+    lines: log.text.split(/\r?\n/).filter(Boolean),
+    source: 'container',
+    diagnostic: null,
   }
 }

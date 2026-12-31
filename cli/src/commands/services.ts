@@ -757,7 +757,12 @@ export const logsCommand = {
   async run(args: string[], flags: Flags) {
     const fleetId = await requireFleet(typeof flags.fleet === 'string' ? flags.fleet : undefined)
     const [name] = args
-    if (!name) throw new CliError('usage: fleet logs <service> [--follow] [--since 1h]', EXIT.usage)
+    if (!name) throw new CliError('usage: fleet logs <service> [--follow] [--previous] [--deployment <id>] [--since 1h]', EXIT.usage)
+    const previousFlag = flags.previous === true || flags.p === true
+    const deploymentFlag = typeof flags.deployment === 'string' ? flags.deployment : undefined
+    if ((flags.follow || flags.f) && (previousFlag || deploymentFlag)) {
+      throw new CliError('--follow cannot be combined with --previous or --deployment.', EXIT.usage)
+    }
     const service = await findService(fleetId, name, projectFlag(flags))
     if (flags.follow || flags.f) {
       await streamRequest<{ text: string }, void>('GET', `/services/${service.id}/logs/stream`, {
@@ -768,9 +773,24 @@ export const logsCommand = {
       return
     }
     if (flags.since) console.error(c.dim('note: agent log tails are live snapshots; --since is limited to the current retained tail.'))
+    const params = new URLSearchParams()
+    if (previousFlag) params.set('previous', 'true')
+    if (deploymentFlag) params.set('deployment', deploymentFlag)
+    const qs = params.toString() ? `?${params.toString()}` : ''
     let previous = ''
     const render = async () => {
-      const { body } = await request<{ lines: string[]; node: { name: string } | null; diagnostic: string | null }>('GET', `/services/${service.id}/logs`)
+      const { body } = await request<{
+        lines: string[]
+        node: { name: string } | null
+        deploymentId?: string | null
+        status?: string | null
+        source?: string
+        diagnostic: string | null
+      }>('GET', `/services/${service.id}/logs${qs}`)
+      if (flags.json) {
+        console.log(JSON.stringify(body, null, 2))
+        return
+      }
       const next = body.lines.join('\n')
       if (body.diagnostic) console.log(c.dim(body.diagnostic))
       if (!next) return
