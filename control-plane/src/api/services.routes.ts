@@ -27,6 +27,7 @@ import { requireBuildSecrets, resolveSecrets } from '../secrets/store.js'
 import { ApiError } from './errors.js'
 import { readServiceLogs } from './service-logs.js'
 import { openDeployment, phaseWriter, readProgress } from './deploy-progress.js'
+import { buildDeploymentTimeline } from './deploy-timeline.js'
 import { requireFleetPermission, requireUser } from './guards.js'
 
 export async function serviceRoutes(app: FastifyInstance) {
@@ -1164,10 +1165,20 @@ export async function serviceRoutes(app: FastifyInstance) {
     const { service } = await loadService(app, req.params as { serviceId: string })
     const { deploymentId } = req.params as { deploymentId: string }
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(deploymentId)) throw ApiError.notFound('Deployment')
-    const [deployment] = await db.select().from(deployments).where(and(eq(deployments.id, deploymentId), eq(deployments.serviceId, service.id))).limit(1)
-    if (!deployment) throw ApiError.notFound('Deployment')
+    const [row] = await db
+      .select({ deployment: deployments, nodeName: nodes.name })
+      .from(deployments)
+      .leftJoin(nodes, eq(nodes.id, deployments.nodeId))
+      .where(and(eq(deployments.id, deploymentId), eq(deployments.serviceId, service.id)))
+      .limit(1)
+    if (!row) throw ApiError.notFound('Deployment')
     const progress = await readProgress(app.ctx, service.id, deploymentId).catch(() => null)
-    return { deployment, progress: progress?.deploymentId === deploymentId ? progress : null }
+    const activeProgress = progress?.deploymentId === deploymentId ? progress : null
+    const timeline = buildDeploymentTimeline(
+      { ...row.deployment, nodeName: row.nodeName },
+      activeProgress
+    )
+    return { deployment: { ...row.deployment, nodeName: row.nodeName }, progress: activeProgress, timeline }
   })
 
   /** The last successful release is the comparison base, never a failed attempt. */

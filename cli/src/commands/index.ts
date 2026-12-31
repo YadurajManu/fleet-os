@@ -6,6 +6,7 @@ import { statusCommand, eventsCommand } from './status.js'
 import { alertsCommand } from './alerts.js'
 import { configCommand, useCommand } from './config.js'
 import { diffCommand } from './diff.js'
+import { timelineCommand } from './timeline.js'
 import { doctorCommand } from './doctor.js'
 import { updatesCommand } from './updates.js'
 import { upCommand } from './up.js'
@@ -74,6 +75,7 @@ export const commands: Record<string, Command> = {
   where: whereCommand,
   reschedule: rescheduleCommand,
   deployments: deploymentsCommand,
+  timeline: timelineCommand,
   logs: logsCommand,
   restart: restartCommand,
   rollback: rollbackCommand,
