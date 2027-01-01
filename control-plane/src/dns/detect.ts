@@ -1,5 +1,5 @@
-import { resolveNs, resolveTxt } from 'node:dns/promises'
 import { normalizeDomain } from '../ingress/domains.js'
+import { lookupPublic } from './lookup.js'
 
 export type ProviderDetection = {
   host: string
@@ -13,8 +13,12 @@ export type ProviderDetection = {
 export type NsResolver = (name: string) => Promise<string[]>
 export type TxtResolver = (name: string) => Promise<string[]>
 
-const defaultNs: NsResolver = async (name) => resolveNs(name)
-const defaultTxt: TxtResolver = async (name) => (await resolveTxt(name)).map((parts) => parts.join(''))
+const defaultNs: NsResolver = async (name) => {
+  const found = await lookupPublic(name, 'NS')
+  if (found.nxdomain || !found.values.length) throw new Error('no NS')
+  return found.values
+}
+const defaultTxt: TxtResolver = async (name) => (await lookupPublic(name, 'TXT')).values
 
 function isCloudflareNs(ns: string): boolean {
   const host = ns.replace(/\.$/, '').toLowerCase()

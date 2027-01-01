@@ -9,8 +9,8 @@ import { createCloudflareProvider, verifyCloudflareApiToken } from '../dns/cloud
 import {
   cloudflareAuthorizeUrl, exchangeAuthorizationCode, fetchCloudflareUser, newOAuthState, newPkce, revokeCloudflareToken,
 } from '../dns/oauth.js'
-import { applyDnsPreview, buildPreview, ingressTarget, removeManagedRecords } from '../dns/provision.js'
-import { domainDns, domainTls, normalizeDomain } from '../ingress/domains.js'
+import { applyDnsPreview, buildPreview, ingressTarget, provisioningStages, removeManagedRecords } from '../dns/provision.js'
+import { domainDns, inspectDomainTls, normalizeDomain } from '../ingress/domains.js'
 import { invalidateRouteHosts } from '../ingress/routes.js'
 import { recordAudit } from '../lib/audit.js'
 import { can } from '../auth/rbac.js'
@@ -328,6 +328,11 @@ export async function dnsRoutes(app: FastifyInstance) {
         lastVerifiedAt: configRow.lastVerifiedAt,
         lastError: configRow.lastError,
         ownershipVerified: configRow.ownershipVerified,
+        stages: domain ? provisioningStages({
+          state: configRow.state, connectionId: configRow.connectionId, managedRecords: configRow.managedRecords,
+          ownershipVerified: configRow.ownershipVerified, tlsStatus: configRow.tlsStatus,
+          verifiedAt: domain.verifiedAt, tlsVerifiedAt: domain.tlsVerifiedAt,
+        }) : [],
       } : null,
     }
   })
@@ -338,30 +343,38 @@ export async function dnsRoutes(app: FastifyInstance) {
     if (!domain) throw ApiError.notFound('Domain')
     const target = ingressTarget(config.INGRESS_ZONE)
     const dns = await domainDns(domain.host, domain.challenge, target)
-    const tls = dns.ownership && dns.routing && dns.targetA[0] ? await domainTls(domain.host, dns.targetA[0]) : false
-    if (dns.ownership !== Boolean(domain.verifiedAt) || tls !== Boolean(domain.tlsVerifiedAt)) {
+    const tls = dns.ownership && dns.routing && dns.targetA[0] ? await inspectDomainTls(domain.host, dns.targetA[0]) : { ok: false, error: null }
+    if ((dns.ownership && dns.routing) !== Boolean(domain.verifiedAt) || tls.ok !== Boolean(domain.tlsVerifiedAt)) {
       await db.update(serviceDomains).set({
-        verifiedAt: dns.ownership ? domain.verifiedAt ?? new Date() : null,
-        tlsVerifiedAt: tls ? new Date() : null,
+        verifiedAt: dns.ownership && dns.routing ? domain.verifiedAt ?? new Date() : dns.ownership ? domain.verifiedAt : null,
+        tlsVerifiedAt: tls.ok ? new Date() : null,
       }).where(eq(serviceDomains.id, domain.id))
       await invalidateRouteHosts(app.ctx, [domain.host])
     }
+    const state = dns.ownership && dns.routing && tls.ok ? 'ACTIVE'
+      : !dns.ownership ? 'VERIFYING_OWNERSHIP'
+      : !dns.routing ? 'WAITING_FOR_PROPAGATION'
+      : 'PROVISIONING_TLS'
     await db.update(domainDnsConfigs).set({
       ownershipVerified: dns.ownership,
       lastVerifiedAt: new Date(),
-      tlsStatus: tls ? 'active' : 'pending',
-      state: dns.ownership && dns.routing && tls ? 'ACTIVE' : 'WAITING_FOR_PROPAGATION',
+      tlsStatus: tls.ok ? 'active' : 'pending',
+      state,
+      lastError: tls.ok ? null : !dns.ownership || !dns.routing ? dns.detail : tls.error,
+      nextRetryAt: new Date(),
       updatedAt: new Date(),
     }).where(eq(domainDnsConfigs.domainId, domainId))
-    return { ownership: dns.ownership, routing: dns.routing, tls }
+    return { ownership: dns.ownership, routing: dns.routing, tls: tls.ok, detail: dns.detail, publication: dns.publication, recursive: dns.recursive }
   })
 
   app.post('/domains/:id/retry', { preHandler: requireDomainPermission('service.update') }, async (req) => {
     const domainId = (req.params as { id: string }).id
+    const [configRow] = await db.select().from(domainDnsConfigs).where(eq(domainDnsConfigs.domainId, domainId)).limit(1)
+    const nextState = configRow?.managedRecords.length ? 'VERIFYING_OWNERSHIP' : (configRow?.connectionId ? 'CONFIGURING_DNS' : 'VERIFYING_OWNERSHIP')
     await db.update(domainDnsConfigs).set({
-      state: 'VERIFYING_OWNERSHIP', retryCount: 0, nextRetryAt: new Date(), lastError: null, updatedAt: new Date(),
+      state: nextState, retryCount: 0, nextRetryAt: new Date(), lastError: null, updatedAt: new Date(),
     }).where(eq(domainDnsConfigs.domainId, domainId))
-    return { retrying: true }
+    return { retrying: true, state: nextState }
   })
 
   app.post('/domains/:id/reconnect', { preHandler: requireDomainPermission('service.update') }, async (req) => {

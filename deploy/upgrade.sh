@@ -68,6 +68,17 @@ if ! "${compose[@]}" up -d --build control-plane dashboard www status-prober; th
   exit 1
 fi
 
+# Caddy is profile-gated and is not rebuilt with the app containers. Recreate it
+# when it is already serving so a replaced Caddyfile is actually remounted and
+# on-demand custom-domain TLS stays loaded. Certificate volumes are preserved.
+if docker inspect fleet-caddy >/dev/null 2>&1; then
+  if ! "${compose[@]}" --profile registry-tls up -d --force-recreate --no-deps caddy; then
+    echo 'Caddy recreate failed; restoring the previous revision.' >&2
+    bash "$run_dir/rollback.sh"
+    exit 1
+  fi
+fi
+
 healthy=false
 for _ in {1..30}; do
   if [[ $(docker inspect -f '{{.State.Health.Status}}' fleet-control-plane 2>/dev/null || true) == healthy ]] \

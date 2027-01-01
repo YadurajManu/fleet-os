@@ -1,9 +1,9 @@
 import { and, eq, lte, or, isNull } from 'drizzle-orm'
-import { resolveCaa } from 'node:dns/promises'
 import type { AppContext } from '../api/context.js'
-import { dnsChangeAudits, dnsConnections, domainDnsConfigs, serviceDomains, services } from '../db/schema.js'
-import { domainDns, domainTls } from '../ingress/domains.js'
+import { dnsChangeAudits, dnsConnections, domainDnsConfigs, serviceDomains } from '../db/schema.js'
+import { domainDns, inspectDomainTls } from '../ingress/domains.js'
 import { invalidateRouteHosts } from '../ingress/routes.js'
+import { lookupAuthoritative, lookupPublic, resolvePublicAddresses } from './lookup.js'
 import { createCloudflareProvider, CloudflareApiError } from './cloudflare.js'
 import { openDnsSecret, sealDnsSecret } from './credentials.js'
 import { refreshAccessToken } from './oauth.js'
@@ -21,6 +21,51 @@ export type ProvisionState = typeof PROVISION_STATES[number]
 const ACTIVE_WORK: ProvisionState[] = [
   'CONFIGURING_DNS', 'VERIFYING_OWNERSHIP', 'WAITING_FOR_PROPAGATION', 'CONFIGURING_INGRESS', 'PROVISIONING_TLS', 'DEGRADED',
 ]
+
+const STALLED_STATES: ProvisionState[] = [
+  'CONFIGURING_DNS', 'VERIFYING_OWNERSHIP', 'WAITING_FOR_PROPAGATION', 'CONFIGURING_INGRESS', 'PROVISIONING_TLS', 'DEGRADED', 'FAILED',
+]
+
+export type ProvisioningStage = {
+  id: 'cloudflare' | 'dns_records' | 'ownership' | 'routing' | 'ingress' | 'tls' | 'https'
+  label: string
+  done: boolean
+  current: boolean
+}
+
+export function provisioningStages(input: {
+  state: string
+  connectionId: string | null
+  managedRecords: Array<{ id: string }>
+  ownershipVerified: boolean
+  tlsStatus: string | null
+  verifiedAt: Date | string | null
+  tlsVerifiedAt: Date | string | null
+}): ProvisioningStage[] {
+  const records = input.managedRecords.length > 0
+    || ['VERIFYING_OWNERSHIP', 'WAITING_FOR_PROPAGATION', 'CONFIGURING_INGRESS', 'PROVISIONING_TLS', 'ACTIVE', 'DEGRADED'].includes(input.state)
+  const ownership = input.ownershipVerified || Boolean(input.verifiedAt)
+  const routing = Boolean(input.verifiedAt) || ['CONFIGURING_INGRESS', 'PROVISIONING_TLS', 'ACTIVE'].includes(input.state)
+  const ingress = routing
+  const https = Boolean(input.tlsVerifiedAt) || input.state === 'ACTIVE' || input.tlsStatus === 'active'
+  const tlsStarted = https || input.state === 'PROVISIONING_TLS' || input.tlsStatus === 'pending' || input.tlsStatus === 'blocked'
+  const flags = [
+    { id: 'cloudflare' as const, label: 'Cloudflare connected', done: Boolean(input.connectionId) },
+    { id: 'dns_records' as const, label: 'DNS records created', done: records },
+    { id: 'ownership' as const, label: 'Ownership verified', done: ownership },
+    { id: 'routing' as const, label: 'DNS routing verified', done: routing },
+    { id: 'ingress' as const, label: 'Ingress configured', done: ingress },
+    { id: 'tls' as const, label: 'SSL certificate provisioning', done: https, currentHint: tlsStarted && !https },
+    { id: 'https' as const, label: 'HTTPS active', done: https },
+  ]
+  const currentId = flags.find((stage) => !stage.done)?.id
+  return flags.map((stage) => ({
+    id: stage.id,
+    label: stage.label,
+    done: stage.done,
+    current: stage.id === currentId || Boolean(stage.currentHint),
+  }))
+}
 
 export function ingressTarget(zone: string): string {
   return `fleetregistry.${zone.toLowerCase()}`
@@ -81,8 +126,7 @@ export async function buildPreview(ctx: AppContext, domainId: string, zoneId?: s
   }
   const chosen = zoneId ? zone : (config.zoneId ? zones.find((item) => item.id === config.zoneId) ?? zone : zone)
   const target = ingressTarget(ctx.config.INGRESS_ZONE)
-  const { resolve4 } = await import('node:dns/promises')
-  const targetAddresses = await resolve4(target).catch(() => [] as string[])
+  const targetAddresses = await resolvePublicAddresses(target).catch(() => [] as string[])
   if (domain.host === chosen.name && !targetAddresses.length) {
     throw new Error(`Could not resolve ${target} to an ingress address`)
   }
@@ -155,28 +199,37 @@ export async function applyDnsPreview(ctx: AppContext, opts: {
 async function caaAllowsLetsEncrypt(host: string): Promise<boolean> {
   const labels = host.split('.')
   for (let i = 0; i < labels.length - 1; i++) {
+    const name = labels.slice(i).join('.')
+    let records: string[] = []
     try {
-      const records = await resolveCaa(labels.slice(i).join('.'))
-      if (!records.length) continue
-      const issue = records.filter((record) => record.issue || record.issuewild)
-      if (!issue.length) return true
-      return issue.some((record) => {
-        const value = `${record.issue ?? ''} ${record.issuewild ?? ''}`.toLowerCase()
-        return value.includes('letsencrypt.org')
-      })
+      const auth = await lookupAuthoritative(name, 'CAA')
+      records = auth.values.length ? auth.values : (await lookupPublic(name, 'CAA')).values
     } catch {
-      /* no CAA at this label */
+      continue
     }
+    if (!records.length) continue
+    const issue = records.filter((record) => record.startsWith('issue=') || record.startsWith('issuewild='))
+    if (!issue.length) return true
+    return issue.some((record) => record.toLowerCase().includes('letsencrypt.org'))
   }
   return true
 }
 
+function dnsWaitMessage(dns: Awaited<ReturnType<typeof domainDns>>): string {
+  if (!dns.ownership) return dns.detail ?? 'Waiting for the ownership TXT record to publish'
+  if (dns.publication === 'unpublished') return dns.detail ?? 'Authoritative DNS has not published the routing records yet'
+  if (!dns.routing) return dns.detail ?? 'Routing records do not yet point at the Fleet ingress'
+  if (dns.recursive === 'stale') return 'Authoritative DNS is published; waiting for remaining recursive resolvers'
+  return dns.detail ?? 'Waiting for DNS to publish'
+}
+
 export async function advanceProvisioning(ctx: AppContext, configId: string): Promise<void> {
-  const lock = await ctx.redis.set(`dns-provision:${configId}`, '1', 'EX', 30, 'NX')
+  const lock = await ctx.redis.set(`dns-provision:${configId}`, '1', 'EX', 90, 'NX')
   if (!lock) return
   try {
     const [config] = await ctx.db.select().from(domainDnsConfigs).where(eq(domainDnsConfigs.id, configId)).limit(1)
     if (!config) return
+    if (config.state === 'FAILED' && /authorization was cancelled|authorization could not/i.test(config.lastError ?? '')) return
     const [domain] = await ctx.db.select().from(serviceDomains).where(eq(serviceDomains.id, config.domainId)).limit(1)
     if (!domain) return
     const target = ingressTarget(ctx.config.INGRESS_ZONE)
@@ -189,10 +242,11 @@ export async function advanceProvisioning(ctx: AppContext, configId: string): Pr
     const dns = await domainDns(domain.host, domain.challenge, target)
     if (!dns.ownership || !dns.routing) {
       const retry = config.retryCount + 1
-      const failed = retry >= 20
+      const failed = retry >= 40
+      const waitingOwnership = !dns.ownership
       await setState(ctx, config.id, {
-        state: failed ? 'FAILED' : 'WAITING_FOR_PROPAGATION',
-        lastError: failed ? 'DNS did not publish the ownership or routing records in time' : 'Waiting for DNS to publish',
+        state: failed ? 'FAILED' : waitingOwnership ? 'VERIFYING_OWNERSHIP' : 'WAITING_FOR_PROPAGATION',
+        lastError: failed ? `DNS did not publish in time: ${dnsWaitMessage(dns)}` : dnsWaitMessage(dns),
         retryCount: retry,
         nextRetryAt: new Date(Date.now() + backoffMs(retry)),
         ownershipVerified: dns.ownership,
@@ -207,17 +261,18 @@ export async function advanceProvisioning(ctx: AppContext, configId: string): Pr
     await setState(ctx, config.id, { state: 'CONFIGURING_INGRESS', ownershipVerified: true, lastError: null })
 
     if (!(await caaAllowsLetsEncrypt(domain.host))) {
-      await setState(ctx, config.id, { state: 'FAILED', lastError: 'CAA records on this domain do not allow Let\'s Encrypt', tlsStatus: 'blocked' })
+      await setState(ctx, config.id, { state: 'FAILED', lastError: 'CAA records on this domain do not allow Let\'s Encrypt', tlsStatus: 'blocked', nextRetryAt: new Date(Date.now() + 15 * 60_000) })
       return
     }
 
     await setState(ctx, config.id, { state: 'PROVISIONING_TLS', tlsStatus: 'pending' })
-    const tls = dns.targetA.length > 0 ? await domainTls(domain.host, dns.targetA[0]!) : false
-    if (!tls) {
+    const tls = dns.targetA.length > 0 ? await inspectDomainTls(domain.host, dns.targetA[0]!) : { ok: false, error: 'Fleet ingress has no public A record' }
+    if (!tls.ok) {
       const retry = config.retryCount + 1
+      const reason = tls.error ?? 'HTTPS certificate is not ready'
       await setState(ctx, config.id, {
-        state: retry >= 20 ? 'FAILED' : 'PROVISIONING_TLS',
-        lastError: retry >= 20 ? 'HTTPS certificate was not issued in time' : 'Waiting for the HTTPS certificate',
+        state: retry >= 40 ? 'FAILED' : 'PROVISIONING_TLS',
+        lastError: retry >= 40 ? `HTTPS certificate was not issued in time: ${reason}` : `Waiting for the HTTPS certificate: ${reason}`,
         retryCount: retry,
         nextRetryAt: new Date(Date.now() + backoffMs(retry)),
         tlsStatus: 'pending',
@@ -250,7 +305,7 @@ export async function recheckActiveDomain(ctx: AppContext, configId: string): Pr
   const [domain] = await ctx.db.select().from(serviceDomains).where(eq(serviceDomains.id, config.domainId)).limit(1)
   if (!domain) return
   const dns = await domainDns(domain.host, domain.challenge, ingressTarget(ctx.config.INGRESS_ZONE))
-  const tls = dns.ownership && dns.routing && dns.targetA[0] ? await domainTls(domain.host, dns.targetA[0]) : false
+  const tls = dns.ownership && dns.routing && dns.targetA[0] ? (await inspectDomainTls(domain.host, dns.targetA[0])).ok : false
   if (dns.ownership && dns.routing && tls) {
     await ctx.db.update(serviceDomains).set({ verifiedAt: domain.verifiedAt ?? new Date(), tlsVerifiedAt: new Date() }).where(eq(serviceDomains.id, domain.id))
     await setState(ctx, config.id, { state: 'ACTIVE', lastVerifiedAt: new Date(), lastError: null, tlsStatus: 'active', nextRetryAt: new Date(Date.now() + 60 * 60_000) })
@@ -275,8 +330,24 @@ export async function dueProvisioningIds(ctx: AppContext): Promise<string[]> {
       and(eq(domainDnsConfigs.state, 'DEGRADED'), or(isNull(domainDnsConfigs.nextRetryAt), lte(domainDnsConfigs.nextRetryAt, now))),
       and(eq(domainDnsConfigs.state, 'ACTIVE'), or(isNull(domainDnsConfigs.nextRetryAt), lte(domainDnsConfigs.nextRetryAt, now))),
       and(eq(domainDnsConfigs.state, 'CONFIGURING_DNS'), or(isNull(domainDnsConfigs.nextRetryAt), lte(domainDnsConfigs.nextRetryAt, now))),
+      and(eq(domainDnsConfigs.state, 'FAILED'), or(isNull(domainDnsConfigs.nextRetryAt), lte(domainDnsConfigs.nextRetryAt, now))),
     ))
   return rows.map((row) => row.id)
+}
+
+export async function resumeStalledProvisioning(ctx: AppContext): Promise<number> {
+  const staleBefore = new Date(Date.now() - 15 * 60_000)
+  const rows = await ctx.db.select({ id: domainDnsConfigs.id }).from(domainDnsConfigs)
+    .where(and(
+      or(...STALLED_STATES.map((state) => eq(domainDnsConfigs.state, state))),
+      lte(domainDnsConfigs.updatedAt, staleBefore),
+    ))
+  if (!rows.length) return 0
+  await ctx.db.update(domainDnsConfigs).set({ nextRetryAt: new Date(), retryCount: 0, updatedAt: new Date() })
+    .where(and(
+      or(...rows.map((row) => eq(domainDnsConfigs.id, row.id))),
+    ))
+  return rows.length
 }
 
 export async function removeManagedRecords(ctx: AppContext, domainId: string, actorUserId?: string): Promise<number> {
@@ -300,4 +371,4 @@ export async function removeManagedRecords(ctx: AppContext, domainId: string, ac
   return removed
 }
 
-export { ACTIVE_WORK }
+export { ACTIVE_WORK, STALLED_STATES }
