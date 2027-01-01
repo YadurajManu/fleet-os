@@ -121,6 +121,25 @@ const schema = z.object({
    * serving the dashboard from the same host.
    */
   PUBLIC_DASHBOARD_URL: z.string().url().optional(),
+  /**
+   * Cloudflare OAuth client for automatic custom-domain DNS. All three must
+   * be set together. Absent, the dashboard keeps the existing manual DNS flow.
+   */
+  CLOUDFLARE_OAUTH_CLIENT_ID: z.string().optional(),
+  CLOUDFLARE_OAUTH_CLIENT_SECRET: z.string().optional(),
+  CLOUDFLARE_OAUTH_REDIRECT_URI: z.string().url().optional(),
+  CLOUDFLARE_OAUTH_SCOPES: z.string().default('zone.read dns.write offline_access'),
+  /**
+   * Optional dedicated key for DNS provider tokens. Falls back to
+   * SECRETS_MASTER_KEY so an existing install can turn this on without a
+   * second secret. Must be 32 bytes, base64, when set.
+   */
+  DNS_CREDENTIAL_ENCRYPTION_KEY: z
+    .string()
+    .optional()
+    .refine((v) => !v || Buffer.from(v, 'base64').length === 32, {
+      message: 'DNS_CREDENTIAL_ENCRYPTION_KEY must be 32 bytes, base64 encoded (openssl rand -base64 32)',
+    }),
   HOST: z.string().default('0.0.0.0'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),

@@ -5,6 +5,7 @@ import { useAuth, usePoll } from '../lib/auth'
 import AuditEntries from '../components/AuditEntries'
 import { Button, Copyable, ErrorNote, Field, Panel } from '../components/ui'
 import CloseAccount from '../components/CloseAccount'
+import DnsIntegrations from '../components/DnsIntegrations'
 import TwoFactorSettings from '../components/TwoFactorSettings'
 import SessionsSettings from '../components/SessionsSettings'
 
@@ -736,7 +737,7 @@ export default function Settings() {
     { id: 'two-factor', label: 'Two-factor authentication', terms: 'security totp' },
     { id: 'sessions', label: 'Sessions', terms: 'devices location ip revoke' },
     ...(fleet ? [{ id: 'updates', label: 'Updates', terms: 'versions agents rollout compatibility' }, { id: 'fleet', label: 'Fleet', terms: 'heartbeat reclaim auto-upgrade' }] : []),
-    ...(isAdmin ? [{ id: 'github', label: 'GitHub', terms: 'repositories integration' }, { id: 'audit', label: 'Audit', terms: 'activity history' }] : []),
+    ...(isAdmin ? [{ id: 'github', label: 'GitHub', terms: 'repositories integration' }, { id: 'dns', label: 'DNS', terms: 'cloudflare domain integrations' }, { id: 'audit', label: 'Audit', terms: 'activity history' }] : []),
     { id: 'close-account', label: 'Close account', terms: 'delete' },
   ]
   const matches = sections.filter((section) => `${section.label} ${section.terms}`.toLowerCase().includes(search.toLowerCase().trim()))
@@ -800,6 +801,7 @@ export default function Settings() {
       <section id="fleet"><FleetSettings onDirtyChange={setFleetDirty} /></section>
 
       {isAdmin && fleet && <section id="github"><GitHubWorkspace fleet={fleet} /></section>}
+      {isAdmin && fleet && <section id="dns"><DnsIntegrations fleetId={fleet.id} canEdit={isAdmin} /></section>}
 
       {isAdmin && (
         <section id="audit"><Panel title="recent audit activity" right={<Link to="/audit" className="normal-case text-[var(--color-signal)] hover:underline">View audit history →</Link>}>

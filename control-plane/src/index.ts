@@ -5,6 +5,7 @@ import { createContext, closeContext } from './api/context.js'
 import { buildServer } from './server.js'
 import { startSweeper } from './heartbeat/sweeper.js'
 import { startJanitor } from './janitor.js'
+import { startDomainWorker } from './dns/worker.js'
 import { dispatchEvent } from './alerting/dispatch.js'
 import { repairOwnerLinks } from './databases/access.js'
 import { DatabaseWorker } from './databases/worker.js'
@@ -40,6 +41,7 @@ const sweeper = startSweeper(ctx, {
 
 // Account deletions past their grace period, and expired token cleanup.
 const janitor = startJanitor(ctx, app.log)
+const domainWorker = startDomainWorker(ctx, app.log)
 const databaseWorker = new DatabaseWorker(ctx)
 databaseWorker.start(app.log)
 
@@ -56,6 +58,7 @@ const shutdown = async (signal: string) => {
   app.log.info({ signal }, 'shutting down')
   sweeper.stop()
   janitor.stop()
+  domainWorker.stop()
   await databaseWorker.close()
   await ingress?.close()
   await app.close()

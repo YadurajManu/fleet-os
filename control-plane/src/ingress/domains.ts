@@ -1,11 +1,17 @@
 import { randomBytes } from 'node:crypto'
 import { resolve4, resolve6, resolveTxt } from 'node:dns/promises'
+import { domainToASCII } from 'node:url'
 import { connect } from 'node:tls'
 
 const label = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/
 
 export function normalizeDomain(input: string): string {
-  const host = input.trim().toLowerCase()
+  const raw = input.trim()
+  if (/[\s/:?#*]/.test(raw) || raw.includes('://')) {
+    throw new Error('Enter a hostname such as app.example.com, without https://, a port, path, or wildcard')
+  }
+  const ascii = domainToASCII(raw)
+  const host = (ascii || raw).toLowerCase()
   if (host.length > 253 || !host.includes('.') || host.endsWith('.') ||
       host.split('.').some((part) => !label.test(part)) ||
       !/^[a-z]{2,}$/.test(host.split('.').at(-1)!) ||
