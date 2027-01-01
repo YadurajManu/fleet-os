@@ -8,6 +8,7 @@ Start with the [project README](../README.md) for installation and a first deplo
 | [Updating](updates.md) | Check versions, back up and roll back the server, and roll out agents and CLI |
 | [Agent delegated builds](agent-delegated-builds.md) | Enable a builder and understand its limits |
 | [CLI experience](cli-experience.md) | Pairing and command workflows |
+| [App Store](app-store.md) | Install ready-made apps, and how to add one |
 | [Email notifications](email-notifications.md) | Notification behavior and configuration |
 | [Uninstall](uninstall.md) | Remove a local agent safely |
 

@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt, ne } from 'drizzle-orm'
+import { and, eq, gt, inArray, lt, ne } from 'drizzle-orm'
 import { deployments, fleets, nodes } from '../db/schema.js'
 import type { RescheduleOutcome } from '../scheduler/reschedule.js'
 import { rescheduleFromNode } from '../scheduler/reschedule.js'
@@ -6,6 +6,7 @@ import { reconcileReplicas, type ScaleOutcome } from '../scheduler/replicas.js'
 import { failStalledBackups, failStalledRestores } from '../backup/store.js'
 import { pruneOldBackups, runDueBackups } from '../backup/schedule.js'
 import { invalidateRoutesForService } from '../ingress/routes.js'
+import { isPulling } from '../api/deploy-progress.js'
 import type { AppContext } from '../api/context.js'
 import type { FleetEventPayload } from '../lib/events.js'
 
@@ -80,6 +81,13 @@ export async function failStaleBuilds(ctx: AppContext, opts: SweepOptions = {}):
 export const ROLLOUT_TIMEOUT_MS = 10 * 60_000
 
 /**
+ * The same, for a node that is still downloading. A large image on a slow
+ * connection passes ten minutes with nothing wrong; an hour means it is not
+ * getting there.
+ */
+export const PULL_TIMEOUT_MS = 60 * 60_000
+
+/**
  * How long after this process starts before a node may be declared down.
  *
  * Silence is only evidence if somebody was listening. While the control plane
@@ -137,6 +145,7 @@ export async function failStalledRollouts(
       serviceId: deployments.serviceId,
       failureReason: deployments.failureReason,
       nodeId: deployments.nodeId,
+      startedAt: deployments.startedAt,
     })
     .from(deployments)
     .where(and(eq(deployments.status, 'deploying'), lt(deployments.startedAt, cutoff)))
@@ -150,6 +159,24 @@ export async function failStalledRollouts(
       nodeIds.map(async (id) => [id, await ctx.heartbeats.last(id).catch(() => null)] as const)
     )
   )
+
+  // A node that is downloading is working, not stalled. It pulls one image at
+  // a time, so this covers the deployments queued behind that download too.
+  const longestWait = Date.now() - PULL_TIMEOUT_MS
+  const onTheseNodes = nodeIds.length
+    ? await ctx.db
+        .select({ id: deployments.id, nodeId: deployments.nodeId })
+        .from(deployments)
+        .where(
+          and(
+            eq(deployments.status, 'deploying'),
+            inArray(deployments.nodeId, nodeIds),
+            gt(deployments.startedAt, new Date(longestWait))
+          )
+        )
+    : []
+  const pulling = new Set<string | null>()
+  for (const d of onTheseNodes) if (await isPulling(ctx, d.id)) pulling.add(d.nodeId)
 
   // Which of these services have something else already serving. Used only to
   // describe the outcome honestly: the old message claimed "the previous
@@ -212,6 +239,8 @@ export async function failStalledRollouts(
       )
       continue
     }
+
+    if (!container && pulling.has(row.nodeId) && row.startedAt.getTime() > longestWait) continue
 
     await ctx.db
       .update(deployments)

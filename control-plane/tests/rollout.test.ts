@@ -18,7 +18,7 @@ import { createContext, closeContext, settleDeploys, type AppContext } from '../
 import { buildServer } from '../src/server.js'
 import { orgs, users, services, deployments, nodes } from '../src/db/schema.js'
 import { resolveRoute } from '../src/ingress/routes.js'
-import { failStalledRollouts, ROLLOUT_TIMEOUT_MS } from '../src/heartbeat/sweeper.js'
+import { failStalledRollouts, ROLLOUT_TIMEOUT_MS, PULL_TIMEOUT_MS } from '../src/heartbeat/sweeper.js'
 
 describe('a rollout keeps the working release serving', () => {
   let ctx: AppContext
@@ -300,6 +300,35 @@ services:
     assert.equal(row!.status, 'failed')
     // And it names the state, rather than claiming a health check timed out.
     assert.match(row!.reason!, /exited/)
+  })
+
+  test('a node still downloading the image is not failed, until an hour has passed', async () => {
+    // A large image on a home connection takes longer than the window. Failing
+    // it there called a working install broken while its download was running.
+    const res = await app.inject({
+      method: 'POST',
+      url: `/services/${serviceId}/deploy`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: {},
+    })
+    await settleDeploys(ctx)
+    const id = res.json().deployment.id as string
+    const startedAgo = (ms: number) =>
+      ctx.db.update(deployments).set({ status: 'deploying', startedAt: new Date(Date.now() - ms) }).where(eq(deployments.id, id))
+    const pulling = (at: Date) =>
+      ctx.redis.set(`deploy:progress:${id}`, JSON.stringify({ phase: 'pulling', at: at.toISOString() }))
+    await beat([])
+
+    await startedAgo(ROLLOUT_TIMEOUT_MS + 60_000)
+    await pulling(new Date())
+    assert.ok(!(await failStalledRollouts(ctx)).includes(id))
+
+    await startedAgo(PULL_TIMEOUT_MS + 60_000)
+    assert.ok((await failStalledRollouts(ctx)).includes(id), 'it has to end eventually')
+
+    await startedAgo(ROLLOUT_TIMEOUT_MS + 60_000)
+    await pulling(new Date(Date.now() - 5 * 60_000))
+    assert.ok((await failStalledRollouts(ctx)).includes(id), 'a download that stopped reporting is stalled')
   })
 
   test('a silent node leaves the rollout alone instead of failing it', async () => {

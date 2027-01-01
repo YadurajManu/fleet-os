@@ -22,6 +22,7 @@ type Item = { label: string; hint: string; to: string }
 const PAGES: Item[] = [
   { label: 'Overview', hint: 'page', to: '/' },
   { label: 'Services', hint: 'page', to: '/services' },
+  { label: 'App Store', hint: 'page', to: '/apps' },
   { label: 'Nodes', hint: 'page', to: '/nodes' },
   { label: 'Events', hint: 'page', to: '/events' },
   { label: 'Logs', hint: 'page', to: '/logs' },

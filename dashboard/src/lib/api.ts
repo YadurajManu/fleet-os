@@ -264,6 +264,33 @@ export type Service = {
   recentFailures: number
 }
 
+/** An app in the store, as the catalog describes it. */
+export type StoreApp = {
+  slug: string
+  name: string
+  tagline: string
+  description: string
+  category: string
+  website: string
+  image: string
+  ramMb: number
+  database: string | null
+  keepsData: boolean
+  login: 'generated' | 'first-visit' | 'default' | 'none'
+  next: string
+}
+
+/** The one response that carries a generated password. It is not stored. */
+export type AppInstall = {
+  app: string
+  service: { id: string; name: string; url: string }
+  database: { id: string; name: string } | null
+  login:
+    | { kind: 'generated'; username: string; password: string | null; secret: string }
+    | { kind: 'default'; username: string; password: string }
+    | { kind: 'first-visit' | 'none' }
+}
+
 export type PlacementMapNode = {
   id: string
   name: string

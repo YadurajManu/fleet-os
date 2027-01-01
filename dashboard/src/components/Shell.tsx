@@ -15,6 +15,9 @@ const NAV = [
   { label: 'Services', to: '/services', icon: (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
   )},
+  { label: 'Apps', to: '/apps', icon: (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+  )},
   { label: 'Databases', to: '/databases', icon: (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
   )},
@@ -38,8 +41,8 @@ const NAV = [
   )},
 ] as const
 
-const PRIMARY = NAV.filter(({ label }) => ['Overview', 'Services', 'Databases', 'Nodes', 'Doctor'].includes(label))
-const MORE = NAV.filter(({ label }) => !['Overview', 'Services', 'Databases', 'Nodes', 'Doctor'].includes(label))
+const PRIMARY = NAV.filter(({ label }) => ['Overview', 'Services', 'Apps', 'Databases', 'Nodes', 'Doctor'].includes(label))
+const MORE = NAV.filter(({ label }) => !['Overview', 'Services', 'Apps', 'Databases', 'Nodes', 'Doctor'].includes(label))
 
 export default function Shell() {
   const { email, fleets, fleet, selectFleet, signOut } = useAuth()
@@ -83,7 +86,7 @@ export default function Shell() {
             </label>
           )}
 
-          <nav aria-label="Primary navigation" className="ml-1 hidden items-center gap-1 md:flex">
+          <nav aria-label="Primary navigation" className="ml-1 hidden items-center gap-1 lg:flex">
             {PRIMARY.map(({ label, to, icon }) => (
               <NavLink
                 key={to}
@@ -97,7 +100,7 @@ export default function Shell() {
                   }`
                 }
               >
-                <span className="opacity-75">{icon}</span>
+                <span className="hidden opacity-75 xl:inline">{icon}</span>
                 <span>{label}</span>
                 {label === 'Services' && brokenCount > 0 && (
                   <span
@@ -110,7 +113,7 @@ export default function Shell() {
               </NavLink>
             ))}
             <details key={pathname} className="group relative">
-              <summary className="cursor-pointer list-none rounded-[3px] px-3 py-2 font-mono text-[12px] text-[var(--color-fg-muted)] hover:bg-[var(--color-ink-900)] hover:text-[var(--color-fg)]">More ▾</summary>
+              <summary className="cursor-pointer list-none whitespace-nowrap rounded-[3px] px-3 py-2 font-mono text-[12px] text-[var(--color-fg-muted)] hover:bg-[var(--color-ink-900)] hover:text-[var(--color-fg)]">More ▾</summary>
               <div className="absolute left-0 top-full z-50 mt-2 min-w-44 border border-[var(--color-line)] bg-[var(--color-ink-900)] p-1 shadow-xl">
                 {MORE.map(({ label, to }) => <NavLink key={to} to={to} className="block rounded px-3 py-2 font-mono text-[12px] text-[var(--color-fg-muted)] hover:bg-[var(--color-ink-800)] hover:text-[var(--color-fg)]">{label}</NavLink>)}
                 {(fleet?.role === 'owner' || fleet?.role === 'admin') && <NavLink to="/audit" className="block rounded px-3 py-2 font-mono text-[12px] text-[var(--color-fg-muted)] hover:bg-[var(--color-ink-800)] hover:text-[var(--color-fg)]">Audit history</NavLink>}
@@ -127,11 +130,11 @@ export default function Shell() {
               className="hidden sm:flex items-center gap-2 rounded border border-[var(--color-line)] bg-[var(--color-ink-900)] px-2.5 py-1 text-[11px] font-mono text-[var(--color-fg-muted)] hover:border-[var(--color-line-2)] hover:text-[var(--color-fg)] transition-all"
             >
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="text-[var(--color-fg-dim)]"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <span className="hidden lg:inline text-[10.5px]">Search anything</span>
+              <span className="hidden whitespace-nowrap xl:inline text-[10.5px]">Search anything</span>
               <kbd className="rounded bg-[var(--color-ink-800)] border border-[var(--color-line-2)] px-1 py-0.2 text-[9px] text-[var(--color-fg-dim)] font-semibold">⌘K</kbd>
             </button>
 
-            <NavLink to="/services" className="hidden rounded-[3px] bg-[var(--color-signal)] px-3 py-2 font-mono text-[11px] font-medium text-[var(--color-ink-950)] hover:opacity-90 lg:block">+ Deploy</NavLink>
+            <NavLink to="/services" className="hidden whitespace-nowrap rounded-[3px] bg-[var(--color-signal)] px-3 py-2 font-mono text-[11px] font-medium text-[var(--color-ink-950)] hover:opacity-90 xl:block">+ Deploy</NavLink>
             {brokenCount > 0 && <NavLink to="/services" title={`${brokenCount} services need attention`} className="rounded-full bg-[var(--color-down)] px-2 py-1 font-mono text-[10px] text-[var(--color-ink-950)]">{brokenCount}</NavLink>}
             <details key={pathname} className="relative">
               <summary aria-label="Account menu" className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-full border border-[var(--color-line-2)] bg-[var(--color-ink-800)] font-mono text-[11px] text-[var(--color-fg)]">{email?.slice(0, 2).toUpperCase()}</summary>
@@ -145,7 +148,7 @@ export default function Shell() {
           </div>
         </div>
 
-        <details key={pathname} className="border-t border-[var(--color-line)] md:hidden">
+        <details key={pathname} className="border-t border-[var(--color-line)] lg:hidden">
           <summary className="cursor-pointer px-6 py-2.5 font-mono text-[12px] text-[var(--color-fg-muted)]">Menu · {NAV.find(({ to }) => to === pathname)?.label ?? 'Fleet'} ▾</summary>
           <nav aria-label="Mobile navigation" className="grid grid-cols-2 gap-1 border-t border-[var(--color-line)] p-3">
           {NAV.map(({ label, to, icon }) => (

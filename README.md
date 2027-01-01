@@ -224,6 +224,7 @@ See the [delegated builds handover](docs/delegated-builds-handover.md) for verif
 | --- | --- |
 | [Self-hosting](docs/self-hosting.md) | Control-plane installation, TLS, and networking |
 | [Delegated builds](docs/agent-delegated-builds.md) | Builder config, source/registry credentials, disk limits |
+| [App Store](docs/app-store.md) | Install ready-made apps on your own machines |
 | [Database links & migrations](docs/database-links.md) | Remote placement, checkpointed migrations, recovery |
 | [`fleet.yaml` reference](docs/fleet-yaml-spec.md) | Services, databases, secrets, health checks, placement |
 | [Architecture](docs/ARCHITECTURE.md) | System design, deployment lifecycle, trust boundaries |
