@@ -359,10 +359,13 @@ export const APPS: StoreApp[] = [
     image: 'nocodb/nocodb:2026.12.2',
     port: 8080,
     health: '/api/v1/health',
-    ramMb: 768,
+    ramMb: 1024,
     data: '/usr/app/data',
     secrets: ['ADMIN_PASSWORD', 'JWT_SECRET'],
     env: (v) => ({
+      // Node gives itself half the container's memory, and NocoDB needs more
+      // than that just to start.
+      NODE_OPTIONS: '--max-old-space-size=768',
       NC_PUBLIC_URL: v.url,
       NC_ADMIN_EMAIL: v.email,
       NC_ADMIN_PASSWORD: v.secret('ADMIN_PASSWORD'),
