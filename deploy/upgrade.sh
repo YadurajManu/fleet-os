@@ -21,6 +21,51 @@ if [[ -n $("${git_safe[@]}" status --porcelain) ]]; then
   exit 1
 fi
 
+rollout() {
+  local run_dir=$1
+  export FLEET_REVISION=$("${git_safe[@]}" rev-parse --short=12 HEAD)
+  if ! "${compose[@]}" up -d --build control-plane dashboard www status-prober; then
+    echo 'Compose failed; restoring the previous revision.' >&2
+    bash "$run_dir/rollback.sh"
+    exit 1
+  fi
+
+  # Caddy is profile-gated and is not rebuilt with the app containers. Recreate it
+  # when it is already serving so a replaced Caddyfile is actually remounted and
+  # on-demand custom-domain TLS stays loaded. Certificate volumes are preserved.
+  if docker inspect fleet-caddy >/dev/null 2>&1; then
+    if ! "${compose[@]}" --profile registry-tls up -d --force-recreate --no-deps caddy; then
+      echo 'Caddy recreate failed; restoring the previous revision.' >&2
+      bash "$run_dir/rollback.sh"
+      exit 1
+    fi
+  fi
+
+  local healthy=false
+  for _ in {1..30}; do
+    if [[ $(docker inspect -f '{{.State.Health.Status}}' fleet-control-plane 2>/dev/null || true) == healthy ]] \
+      && [[ $(docker inspect -f '{{.State.Running}}' fleet-dashboard 2>/dev/null || true) == true ]] \
+      && [[ $(docker inspect -f '{{.State.Running}}' fleet-www 2>/dev/null || true) == true ]]; then
+      healthy=true
+      break
+    fi
+    sleep 2
+  done
+  if [[ $healthy != true ]]; then
+    echo 'Health check failed; restoring the previous revision.' >&2
+    bash "$run_dir/rollback.sh"
+    exit 1
+  fi
+  echo "Updated to $FLEET_REVISION. Check external routes and fleet status before closing the maintenance window."
+}
+
+# After merging, bash may still be executing the pre-merge copy of this file.
+# Re-exec the updated script and continue at rollout.
+if [[ ${FLEET_UPGRADE_ROLLOUT:-} == 1 ]]; then
+  rollout "${FLEET_BACKUP_RUN_DIR:?missing backup directory after upgrade re-exec}"
+  exit 0
+fi
+
 old=$("${git_safe[@]}" rev-parse HEAD)
 "${git_safe[@]}" fetch origin main
 next=$("${git_safe[@]}" rev-parse origin/main)
@@ -61,37 +106,4 @@ echo "Rollback command: bash $run_dir/rollback.sh"
 # Deploy exactly the revision checked above, even if origin advances between
 # backup and rollout.
 "${git_safe[@]}" merge --ff-only "$next"
-export FLEET_REVISION=$("${git_safe[@]}" rev-parse --short=12 HEAD)
-if ! "${compose[@]}" up -d --build control-plane dashboard www status-prober; then
-  echo 'Compose failed; restoring the previous revision.' >&2
-  bash "$run_dir/rollback.sh"
-  exit 1
-fi
-
-# Caddy is profile-gated and is not rebuilt with the app containers. Recreate it
-# when it is already serving so a replaced Caddyfile is actually remounted and
-# on-demand custom-domain TLS stays loaded. Certificate volumes are preserved.
-if docker inspect fleet-caddy >/dev/null 2>&1; then
-  if ! "${compose[@]}" --profile registry-tls up -d --force-recreate --no-deps caddy; then
-    echo 'Caddy recreate failed; restoring the previous revision.' >&2
-    bash "$run_dir/rollback.sh"
-    exit 1
-  fi
-fi
-
-healthy=false
-for _ in {1..30}; do
-  if [[ $(docker inspect -f '{{.State.Health.Status}}' fleet-control-plane 2>/dev/null || true) == healthy ]] \
-    && [[ $(docker inspect -f '{{.State.Running}}' fleet-dashboard 2>/dev/null || true) == true ]] \
-    && [[ $(docker inspect -f '{{.State.Running}}' fleet-www 2>/dev/null || true) == true ]]; then
-    healthy=true
-    break
-  fi
-  sleep 2
-done
-if [[ $healthy != true ]]; then
-  echo 'Health check failed; restoring the previous revision.' >&2
-  bash "$run_dir/rollback.sh"
-  exit 1
-fi
-echo "Updated to $FLEET_REVISION. Check external routes and fleet status before closing the maintenance window."
+exec env FLEET_UPGRADE_ROLLOUT=1 FLEET_BACKUP_RUN_DIR="$run_dir" "$root/deploy/upgrade.sh" apply
