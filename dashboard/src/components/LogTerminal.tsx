@@ -49,7 +49,6 @@ export default function LogTerminal({
   const [pendingLines, setPendingLines] = useState(0)
 
   const containerRef = useRef<HTMLDivElement>(null)
-  const bottomRef = useRef<HTMLDivElement>(null)
   const lastCountRef = useRef(0)
 
   // Parse lines to detect log levels and timestamps
@@ -137,6 +136,15 @@ export default function LogTerminal({
     })
   }, [parsedLines, activeLevel, search, useRegex])
 
+  // Move this panel, never the page. scrollIntoView scrolls every ancestor as
+  // well, so each poll dragged the reader back down to the logs. Immediate
+  // rather than smooth, because the scroll events of an animation look exactly
+  // like somebody scrolling back.
+  const jumpToLatest = () => {
+    const panel = containerRef.current
+    if (panel) panel.scrollTop = panel.scrollHeight
+  }
+
   // Follow the tail, or count what is being missed while scrolled back.
   //
   // `isUserScrollingRef` was declared, read here, and never assigned, so the
@@ -146,7 +154,7 @@ export default function LogTerminal({
     lastCountRef.current = filteredLines.length
     if (autoScroll) {
       setPendingLines(0)
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+      jumpToLatest()
     } else if (arrived > 0) {
       setPendingLines((n) => n + arrived)
     }
@@ -499,7 +507,7 @@ export default function LogTerminal({
                 </div>
               )
             })}
-            <div ref={bottomRef} className="h-4" />
+            <div className="h-4" />
           </div>
         ) : (
           <div className="flex h-full min-h-[260px] flex-col items-center justify-center gap-3 text-center">
@@ -543,7 +551,7 @@ export default function LogTerminal({
             onClick={() => {
               setAutoScroll(true)
               setPendingLines(0)
-              bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+              jumpToLatest()
             }}
             className="press sticky bottom-2 left-full z-30 mr-2 inline-flex items-center gap-1.5 rounded-[3px] border border-[var(--color-signal-dim)] bg-[var(--color-ink-900)] px-3 py-1.5 font-mono text-[11px] text-[var(--color-signal)] shadow-lg hover:bg-[var(--color-ink-850)]"
           >
