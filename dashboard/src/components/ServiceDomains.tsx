@@ -12,6 +12,8 @@ type Provisioning = {
   lastError: string | null
   detectedProvider: string | null
   connectionId: string | null
+  ownershipVerified?: boolean
+  stages?: Array<{ id: string; label: string; done: boolean; current: boolean }>
 }
 type Domain = {
   id: string
@@ -157,6 +159,11 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
                   <div className="mt-1 font-mono text-[10px] text-[var(--color-fg-dim)]">{String(status).replaceAll('_', ' ')} · {domain.kind === 'managed_alias' ? 'Fleet address' : domain.provisioning?.provider ?? 'your domain'}</div>
                   {domain.provisioning?.lastError && <div className="mt-1 font-mono text-[10px] text-[var(--color-warn)]">{domain.provisioning.lastError}</div>}
                   {domain.tlsVerifiedAt && <div className="mt-1 font-mono text-[10px] text-[var(--color-fg-dim)]">HTTPS verified {new Date(domain.tlsVerifiedAt).toLocaleString()}</div>}
+                  {domain.provisioning?.stages && <ol className="mt-3 space-y-1 font-mono text-[10px]">
+                    {domain.provisioning.stages.map((stage) => <li key={stage.id} className={stage.done ? 'text-[var(--color-signal)]' : stage.current ? 'text-[var(--color-warn)]' : 'text-[var(--color-fg-dim)]'}>
+                      {stage.done ? 'Done' : stage.current ? 'Now' : 'Waiting'} · {stage.label}
+                    </li>)}
+                  </ol>}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Copyable text={`https://${domain.host}`} />
@@ -165,7 +172,7 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
                     setObserved((current) => ({ ...current, [domain.id]: result }))
                   })}>Check DNS</Button>}
                   {canEdit && domain.kind === 'custom' && domain.provisioning?.detectedProvider === 'cloudflare' && <Button disabled={busy !== null} onClick={() => void action(`cf-${domain.id}`, () => connectCloudflare(domain))}>Connect with Cloudflare</Button>}
-                  {canEdit && domain.provisioning?.state === 'FAILED' && <Button disabled={busy !== null} onClick={() => void action(`retry-${domain.id}`, () => api(`/domains/${domain.id}/retry`, { method: 'POST' }))}>Retry</Button>}
+                  {canEdit && domain.kind === 'custom' && domain.provisioning && domain.provisioning.state !== 'ACTIVE' && domain.provisioning.state !== 'AWAITING_AUTHORIZATION' && <Button disabled={busy !== null} onClick={() => void action(`retry-${domain.id}`, () => api(`/domains/${domain.id}/retry`, { method: 'POST' }))}>Retry Now</Button>}
                   {canEdit && !domain.primary && <Button disabled={busy !== null || (domain.kind === 'custom' && !domain.tlsVerifiedAt)} onClick={() => void action(domain.id, () => api(`${path}/${domain.id}/primary`, { method: 'POST' }))}>Make primary</Button>}
                   {canEdit && domain.source !== 'manifest' && <Button variant="danger" disabled={busy !== null} onClick={() => { setRemoveDns(false); setRemove(domain) }}>Remove</Button>}
                 </div>

@@ -277,7 +277,9 @@ services:
     environment:
       INGRESS_ZONE: ${INGRESS_ZONE:-fleetos.app}
     volumes:
-      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Mount the directory, not the file. Git replaces the Caddyfile inode on
+      # pull; a file bind-mount would keep serving the old inode forever.
+      - ./caddy:/etc/caddy:ro
       # Certificates and ACME account keys. Losing this volume means
       # re-issuing on next start, which Let's Encrypt rate-limits, so it
       # outlives the container deliberately.

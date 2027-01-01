@@ -1,10 +1,10 @@
 import { and, eq, isNotNull, or } from 'drizzle-orm'
-import { resolve4 } from 'node:dns/promises'
 import { z } from 'zod'
 import type { FastifyInstance } from 'fastify'
 import { services, serviceDomains, domainDnsConfigs } from '../db/schema.js'
-import { domainDns, domainKind, domainTls, newDomainChallenge, normalizeDomain } from '../ingress/domains.js'
-import { removeManagedRecords } from '../dns/provision.js'
+import { domainDns, domainKind, inspectDomainTls, newDomainChallenge, normalizeDomain } from '../ingress/domains.js'
+import { provisioningStages, removeManagedRecords } from '../dns/provision.js'
+import { resolvePublicAddresses } from '../dns/lookup.js'
 import { invalidateRouteHosts } from '../ingress/routes.js'
 import { recordAudit } from '../lib/audit.js'
 import { ApiError } from './errors.js'
@@ -35,7 +35,7 @@ export async function domainRoutes(app: FastifyInstance) {
       ? await db.select().from(domainDnsConfigs).where(eq(domainDnsConfigs.serviceId, service.id))
       : []
     const byDomain = new Map(configs.map((row) => [row.domainId, row]))
-    const targetAddresses = await resolve4(target).catch(() => [] as string[])
+    const targetAddresses = await resolvePublicAddresses(target).catch(() => [] as string[])
     return { managed: service.hostname, primary: service.domain ?? service.hostname, target, targetAddresses,
       domains: domains.map((d) => {
         const provisioning = byDomain.get(d.id)
@@ -45,6 +45,12 @@ export async function domainRoutes(app: FastifyInstance) {
             state: provisioning.state, provider: provisioning.provider, zoneName: provisioning.zoneName,
             tlsStatus: provisioning.tlsStatus, lastVerifiedAt: provisioning.lastVerifiedAt, lastError: provisioning.lastError,
             detectedProvider: provisioning.detectedProvider, connectionId: provisioning.connectionId,
+            ownershipVerified: provisioning.ownershipVerified,
+            stages: provisioningStages({
+              state: provisioning.state, connectionId: provisioning.connectionId, managedRecords: provisioning.managedRecords,
+              ownershipVerified: provisioning.ownershipVerified, tlsStatus: provisioning.tlsStatus,
+              verifiedAt: d.verifiedAt, tlsVerifiedAt: d.tlsVerifiedAt,
+            }),
           } : null }
       }) }
   })
@@ -76,7 +82,7 @@ export async function domainRoutes(app: FastifyInstance) {
       throw error
     }
     await invalidateRouteHosts(app.ctx, [host])
-    const targetAddresses = kind === 'custom' ? await resolve4(target).catch(() => [] as string[]) : []
+    const targetAddresses = kind === 'custom' ? await resolvePublicAddresses(target).catch(() => [] as string[]) : []
     return reply.code(201).send({ domain: row, dns: kind === 'custom'
       ? { ownership: { type: 'TXT', name: `_fleet-challenge.${host}`, value: challenge },
           routing: { name: host, cname: target, addresses: targetAddresses } }
@@ -110,7 +116,7 @@ export async function domainRoutes(app: FastifyInstance) {
     // Caddy's ask endpoint must see verifiedAt before this handshake, or the
     // very first check could never obtain the certificate it is checking.
     const tls = dns.ownership && dns.routing && dns.targetA.length > 0
-      ? await domainTls(domain.host, dns.targetA[0]!) : false
+      ? (await inspectDomainTls(domain.host, dns.targetA[0]!)).ok : false
     if (tls !== Boolean(domain.tlsVerifiedAt))
       await db.update(serviceDomains).set({ tlsVerifiedAt: tls ? new Date() : null }).where(eq(serviceDomains.id, domain.id))
     return { domain: { ...domain, verifiedAt: dns.ownership ? domain.verifiedAt ?? new Date() : null,
@@ -129,7 +135,7 @@ export async function domainRoutes(app: FastifyInstance) {
       const dns = await domainDns(domain.host, domain.challenge, target)
       if (!dns.ownership || !dns.routing || !dns.targetA.length)
         throw ApiError.unprocessable('dns_not_ready', `Keep the ownership TXT and point ${domain.host} to ${target} before making it primary`)
-      if (!(await domainTls(domain.host, dns.targetA[0]!)))
+      if (!(await inspectDomainTls(domain.host, dns.targetA[0]!)).ok)
         throw ApiError.unprocessable('tls_not_ready', `HTTPS for ${domain.host} is not ready. Check ports 80/443 and retry Check DNS.`)
     }
     await db.transaction(async (tx) => {

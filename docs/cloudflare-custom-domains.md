@@ -42,7 +42,9 @@ Official endpoints, confirmed from Cloudflare OpenID discovery:
 2. If Fleet detects Cloudflare, choose **Connect with Cloudflare**.
 3. Authorize in the Cloudflare popup. Fleet never asks for a Cloudflare password.
 4. Review the DNS preview. Conflicting A, AAAA, or CNAME records are replaced only after confirmation.
-5. Fleet writes DNS-only records, checks the ownership TXT, waits for routing, then lets Caddy issue HTTPS.
+5. Fleet writes DNS-only records, checks the ownership TXT against authoritative and public resolvers, waits for routing, then lets Caddy issue HTTPS.
+
+Domain verification does not use the control-plane container's operating-system DNS cache. Fleet queries Cloudflare (`1.1.1.1`, `1.0.0.1`) and Google (`8.8.8.8`, `8.8.4.4`) plus the zone's authoritative nameservers, follows the CNAME chain, and treats a stale recursive NXDOMAIN as lag rather than proof that the records are missing. Use **Retry Now** on the domain card if a job is waiting.
 
 If the popup is blocked, Fleet falls back to a full-page redirect.
 

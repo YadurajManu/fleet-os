@@ -1,13 +1,14 @@
 import type { AppContext } from '../api/context.js'
 
 type Log = { error: (obj: unknown, msg?: string) => void }
-import { advanceProvisioning, dueProvisioningIds, recheckActiveDomain } from './provision.js'
+import { advanceProvisioning, dueProvisioningIds, recheckActiveDomain, resumeStalledProvisioning } from './provision.js'
 import { domainDnsConfigs } from '../db/schema.js'
 import { eq } from 'drizzle-orm'
 
 const INTERVAL_MS = 5000
 
 export async function tickDomainProvisioning(ctx: AppContext, log?: Log): Promise<void> {
+  await resumeStalledProvisioning(ctx)
   const ids = await dueProvisioningIds(ctx)
   for (const id of ids) {
     const [row] = await ctx.db.select({ state: domainDnsConfigs.state }).from(domainDnsConfigs).where(eq(domainDnsConfigs.id, id)).limit(1)
