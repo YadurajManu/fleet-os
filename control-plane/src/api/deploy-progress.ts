@@ -209,6 +209,14 @@ export function recordDeployStage(
     .catch(() => {})
 }
 
+/** Whether the node said, within its last few heartbeats, that it is downloading this image. */
+export async function isPulling(ctx: AppContext, deploymentId: string): Promise<boolean> {
+  const line = await ctx.redis.get(lineKey(deploymentId)).catch(() => null)
+  if (!line) return false
+  const { phase, error, at } = JSON.parse(line) as { phase?: string; error?: string; at?: string }
+  return phase === 'pulling' && !error && Date.now() - Date.parse(at ?? '') < 60_000
+}
+
 /** One line a person can read, from the numbers Docker gives. */
 function describeStage(s: {
   stage: string

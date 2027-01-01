@@ -378,7 +378,7 @@ services:
 }
 
 func (e *Engine) start(ctx context.Context, svc client.DesiredService, registryAuth string) error {
-	pullCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	pullCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 
 	started := time.Now()

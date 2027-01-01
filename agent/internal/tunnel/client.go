@@ -37,6 +37,9 @@ type TunnelRequest struct {
 	Shell string `json:"shell,omitempty"`
 	Data  string `json:"data,omitempty"` // base64
 	T     int64  `json:"t,omitempty"`
+
+	// Bytes acknowledged by a stream_ack.
+	N int `json:"n,omitempty"`
 }
 
 type TunnelResponse struct {
@@ -51,6 +54,10 @@ type TunnelResponse struct {
 	// Terminal session output
 	Data string `json:"data,omitempty"` // base64
 	T    int64  `json:"t,omitempty"`
+
+	// Streams announces raw stream support; N acknowledges stream bytes.
+	Streams int `json:"streams,omitempty"`
+	N       int `json:"n,omitempty"`
 }
 
 // Keepalive timings. Both ends ping, because both failures are real: the control
@@ -87,6 +94,8 @@ type Client struct {
 	mu              sync.Mutex
 	conn            *websocket.Conn
 	termMgr         *terminal.Manager
+	streamMu        sync.Mutex
+	streams         map[string]*stream
 }
 
 func New(controlPlaneURL, agentToken string, log *slog.Logger) *Client {
@@ -96,7 +105,13 @@ func New(controlPlaneURL, agentToken string, log *slog.Logger) *Client {
 		log:             log,
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
+			// A redirect belongs to the visitor. Following it here answered a
+			// login with the page after it and dropped the session cookie.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
+		streams: map[string]*stream{},
 	}
 	c.tasks = map[string]context.CancelFunc{}
 	c.taskDocker = docker.New("")
@@ -182,6 +197,7 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL string) error {
 		if c.termMgr != nil {
 			c.termMgr.CloseAll()
 		}
+		c.closeStreams()
 	}()
 
 	// Silence past pongWait means the socket is gone, whatever the OS thinks.
@@ -235,6 +251,8 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL string) error {
 	}
 	stopCleanup()
 	c.log.Info("reverse tunnel established successfully")
+	// An older control plane ignores this and keeps sending whole requests.
+	c.sendResponse(&TunnelResponse{Type: "hello", Streams: 1})
 	if c.Builder != nil {
 		c.Builder.Replay()
 	}
@@ -269,6 +287,10 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL string) error {
 			c.taskMu.Unlock()
 		case "http_request":
 			go c.handleHttpRequest(&req)
+		case "stream_open":
+			c.openStream(req.ID, req.Port)
+		case "stream_data", "stream_ack", "stream_close":
+			c.handleStream(req)
 		case "terminal_start":
 			go func(r TunnelRequest) {
 				if err := c.termMgr.Start(r.ID, r.Cols, r.Rows, r.Shell); err != nil {

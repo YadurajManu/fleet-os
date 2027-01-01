@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm'
 import { hashToken, isAgentToken } from '../lib/tokens.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { TunnelStream } from './streams.js'
 
 export interface TunnelRequest {
   type:
@@ -37,7 +38,15 @@ export interface TunnelResponse {
     | 'terminal_data'
     | 'terminal_close'
     | 'terminal_pong'
+    | 'hello'
+    | 'stream_data'
+    | 'stream_ack'
+    | 'stream_close'
   id: string
+  /** Sent once, by agents that can carry raw streams. */
+  streams?: number
+  /** Bytes acknowledged by a stream_ack. */
+  n?: number
   status: number
   headers: Record<string, string>
   body?: string // base64
@@ -103,6 +112,9 @@ export class TunnelRegistry {
     string,
     { nodeId: string; finish: (result?: TaskResult, error?: Error) => void }
   >()
+  /** Raw connections through a node, with the socket each one belongs to. */
+  private streams = new Map<string, { ws: WebSocket; stream: TunnelStream }>()
+  private streamCapable = new WeakSet<WebSocket>()
   private databaseListeners = new Set<
     (nodeId: string, message: unknown) => void
   >()
@@ -192,6 +204,32 @@ export class TunnelRegistry {
   public has(nodeId: string): boolean {
     const ws = this.sockets.get(nodeId)
     return Boolean(ws && ws.readyState === WebSocket.OPEN)
+  }
+
+  /** Whether this node's agent can carry raw streams. Older agents cannot. */
+  public supportsStreams(nodeId: string): boolean {
+    const ws = this.sockets.get(nodeId)
+    return Boolean(ws && this.has(nodeId) && this.streamCapable.has(ws))
+  }
+
+  /** Connect to a port on the node itself, through its tunnel. */
+  public openStream(nodeId: string, port: number): TunnelStream {
+    const ws = this.sockets.get(nodeId)
+    const id = randomUUID()
+    const send = (message: Record<string, unknown>) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false
+      ws.send(JSON.stringify({ ...message, id }))
+      return true
+    }
+    const stream = new TunnelStream(send, () => this.streams.delete(id))
+    if (ws && send({ type: 'stream_open', port })) this.streams.set(id, { ws, stream })
+    else stream.destroy(new Error(`Node ${nodeId} reverse tunnel is not connected`))
+    return stream
+  }
+
+  private failStreams(ws: WebSocket): void {
+    for (const entry of [...this.streams.values()])
+      if (entry.ws === ws) entry.stream.destroy(new Error('The node disconnected'))
   }
 
   /**
@@ -314,6 +352,20 @@ export class TunnelRegistry {
           const parsed = taskResult.safeParse(msg.result)
           if (pending?.nodeId === nodeId && parsed.success)
             pending.finish(parsed.data)
+        } else if (msg.type === 'hello') {
+          if (msg.streams === 1) this.streamCapable.add(ws)
+        } else if (
+          msg.type === 'stream_data' ||
+          msg.type === 'stream_ack' ||
+          msg.type === 'stream_close'
+        ) {
+          const entry = this.streams.get(msg.id)
+          // A node may only speak for streams opened on its own socket.
+          if (entry?.ws !== ws) return
+          if (msg.type === 'stream_data')
+            entry.stream.receive(Buffer.from(msg.data ?? '', 'base64'))
+          else if (msg.type === 'stream_ack') entry.stream.grant(msg.n ?? 0)
+          else entry.stream.remoteClose(msg.error)
         } else if (msg.type === 'http_response' && msg.id) {
           const handler = this.pending.get(msg.id)
           if (handler) {
@@ -343,6 +395,7 @@ export class TunnelRegistry {
 
     ws.on('close', () => {
       stopKeepalive()
+      this.failStreams(ws)
       if (this.sockets.get(nodeId) === ws) {
         this.sockets.delete(nodeId)
         this.failTasks(nodeId)

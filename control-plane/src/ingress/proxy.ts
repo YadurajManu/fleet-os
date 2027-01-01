@@ -1,5 +1,7 @@
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
-import { resolveRoute } from './routes.js'
+import type { Duplex } from 'node:stream'
+import type { Socket } from 'node:net'
+import { resolveRoute, type Route } from './routes.js'
 import type { AppContext } from '../api/context.js'
 
 export type IngressServer = { close: () => Promise<void>; port: number }
@@ -35,6 +37,10 @@ export function startIngress(
 ): Promise<IngressServer> {
   const server = createServer((req, res) => {
     void handle(ctx, req, res, opts.log)
+  })
+
+  server.on('upgrade', (req, socket, head) => {
+    void handleUpgrade(ctx, req, socket, head, opts.log)
   })
 
   // A hung upstream must not hold a socket open indefinitely.
@@ -88,8 +94,10 @@ async function handle(
 
   const headers = forwardedHeaders(req, host, route)
 
-  // If the node has an active reverse tunnel, proxy through the tunnel!
-  if (ctx.tunnels && ctx.tunnels.has(route.nodeId)) {
+  // Agents from before raw streams carry one whole request and one whole
+  // response per message. Kept so a fleet can be upgraded a node at a time.
+  const tunnelled = Boolean(ctx.tunnels?.has(route.nodeId))
+  if (tunnelled && !ctx.tunnels.supportsStreams(route.nodeId)) {
     const chunks: Buffer[] = []
     req.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)))
     req.on('end', async () => {
@@ -125,6 +133,19 @@ async function handle(
     return
   }
 
+  // Idle, not total: a long download is fine, a silent upstream is not. An
+  // event stream is exempt, because being silent is most of what it does.
+  let idle: NodeJS.Timeout | undefined
+  let endless = false
+  const touch = () => {
+    clearTimeout(idle)
+    if (endless) return
+    idle = setTimeout(() => {
+      if (!res.headersSent) fail(res, 504, 'upstream_timeout', `${route.nodeName} did not respond in time`)
+      upstream.destroy()
+    }, IDLE_MS)
+  }
+
   const upstream = httpRequest(
     {
       host: upstreamHost,
@@ -132,7 +153,7 @@ async function handle(
       method: req.method,
       path: req.url,
       headers,
-      timeout: 60_000,
+      ...throughTunnel(ctx, route, targetPort),
     },
     (upstreamRes) => {
       const outHeaders = { ...upstreamRes.headers }
@@ -142,30 +163,137 @@ async function handle(
       // Useful when debugging why a request landed where it did, and honest
       // about the fact that placement moves.
       outHeaders['x-fleet-node'] = route.nodeName
+      if (tunnelled) outHeaders['x-fleet-tunnel'] = 'active'
+      endless = (upstreamRes.headers['content-type'] ?? '').startsWith('text/event-stream')
+      touch()
+      upstreamRes.on('data', touch)
+      // The status line is already out, so a failure here can only be shown by
+      // cutting the response short. Ending it normally would pass off half a
+      // file as a whole one.
+      upstreamRes.on('error', () => res.destroy())
       res.writeHead(upstreamRes.statusCode ?? 502, outHeaders)
+      res.flushHeaders()
       upstreamRes.pipe(res)
     }
   )
 
-  upstream.on('timeout', () => {
+  // A visitor who leaves must not keep a connection open on the node.
+  res.on('close', () => {
+    clearTimeout(idle)
     upstream.destroy()
-    if (!res.headersSent) fail(res, 504, 'upstream_timeout', `${route.nodeName} did not respond in time`)
   })
 
   upstream.on('error', (err) => {
+    clearTimeout(idle)
+    if (res.headersSent || res.destroyed) return
     log?.warn({ err, host, upstream: route.upstream }, 'ingress upstream failed')
-    if (!res.headersSent) {
-      fail(
-        res,
-        502,
-        'upstream_unreachable',
-        `Could not reach ${route.serviceName} on ${route.nodeName}. ` +
-          `If that node just went offline, the service is being rescheduled — retry shortly.`
-      )
-    }
+    fail(
+      res,
+      502,
+      'upstream_unreachable',
+      `Could not reach ${route.serviceName} on ${route.nodeName}. ` +
+        `If that node just went offline, the service is being rescheduled — retry shortly.`
+    )
   })
 
+  touch()
+  req.on('data', touch)
   req.pipe(upstream)
+}
+
+const IDLE_MS = 60_000
+
+/** Reach the node through its tunnel when it has one, directly when it does not. */
+function throughTunnel(ctx: AppContext, route: Route, port: number) {
+  if (!ctx.tunnels?.supportsStreams(route.nodeId)) return {}
+  // Node accepts any Duplex here; only the type insists on a net.Socket.
+  return { createConnection: () => ctx.tunnels.openStream(route.nodeId, port) as unknown as Socket }
+}
+
+/**
+ * WebSockets: editors, live dashboards, chat.
+ *
+ * The handshake is an ordinary request, so it is routed and given the same
+ * forwarded headers as any other. Once the service agrees, the two sockets are
+ * joined and nothing here looks at the traffic again.
+ */
+async function handleUpgrade(
+  ctx: AppContext,
+  req: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+  log?: { warn: (o: unknown, m: string) => void }
+) {
+  socket.on('error', () => socket.destroy())
+  const refuse = (status: string) => {
+    if (socket.writable) socket.end(`HTTP/1.1 ${status}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`)
+  }
+
+  const host = req.headers.host
+  if (!host) return refuse('400 Bad Request')
+  const route = await resolveRoute(ctx, host).catch(() => undefined)
+  if (route === undefined) return refuse('503 Service Unavailable')
+  if (!route) return refuse('404 Not Found')
+  if (ctx.tunnels?.has(route.nodeId) && !ctx.tunnels.supportsStreams(route.nodeId)) {
+    log?.warn({ host, nodeId: route.nodeId }, 'WebSocket refused: this node needs a newer agent')
+    return refuse('501 Not Implemented')
+  }
+
+  const [upstreamHost, upstreamPort] = route.upstream.split(':')
+  const headers = forwardedHeaders(req, host, route)
+  // Any other protocol, such as the h2c some clients offer, is declined by
+  // leaving it out: the service then answers as it would a plain request.
+  if (req.headers.upgrade?.toLowerCase() === 'websocket') {
+    headers.connection = 'Upgrade'
+    headers.upgrade = 'websocket'
+  }
+
+  const upstream = httpRequest({
+    host: upstreamHost,
+    port: Number(upstreamPort),
+    method: req.method,
+    path: req.url,
+    headers,
+    ...throughTunnel(ctx, route, Number(upstreamPort)),
+  })
+  const handshake = setTimeout(() => upstream.destroy(new Error('handshake timed out')), IDLE_MS)
+  socket.on('close', () => {
+    clearTimeout(handshake)
+    upstream.destroy()
+  })
+
+  const statusLine = (res: IncomingMessage) => {
+    const lines = [`HTTP/1.1 ${res.statusCode} ${res.statusMessage}`]
+    for (let i = 0; i < res.rawHeaders.length; i += 2) {
+      const name = res.rawHeaders[i]!
+      const hop = HOP_BY_HOP.has(name.toLowerCase())
+      if (!hop || res.statusCode === 101) lines.push(`${name}: ${res.rawHeaders[i + 1]}`)
+    }
+    if (res.statusCode !== 101) lines.push('connection: close')
+    return lines.join('\r\n') + '\r\n\r\n'
+  }
+
+  upstream.on('upgrade', (res, peer, peerHead) => {
+    clearTimeout(handshake)
+    socket.write(statusLine(res))
+    if (peerHead.length) socket.write(peerHead)
+    if (head.length) peer.write(head)
+    peer.on('error', () => socket.destroy())
+    peer.on('close', () => socket.destroy())
+    socket.on('close', () => peer.destroy())
+    socket.pipe(peer).pipe(socket)
+  })
+  upstream.on('response', (res) => {
+    clearTimeout(handshake)
+    socket.write(statusLine(res))
+    res.pipe(socket)
+  })
+  upstream.on('error', (err) => {
+    clearTimeout(handshake)
+    log?.warn({ err, host }, 'WebSocket upstream failed')
+    refuse('502 Bad Gateway')
+  })
+  upstream.end()
 }
 
 /**
