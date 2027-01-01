@@ -2,6 +2,7 @@
 
 ## 0.33.0 — prepared, unpublished
 
+- Added `fleet crash <service> [deployment] [--json]`, which shows why the last container died and what it printed first. `fleet logs --previous` now shows that output too, including after an automatic rollback. Requires a matching control plane and agent.
 - Added Deno web app detection and Dockerfiles to `fleet init`, including `deno.json`/`deno.jsonc`, Fresh, Oak, Hono, frozen `deno.lock` cache warming and standalone `Deno.serve` entries.
 - Added Bun web app detection and Dockerfiles to `fleet init`, including Hono, Elysia, frozen lockfile installs and Bun builds for Vite and Next.js.
 - Added Elixir and Phoenix release builds to `fleet init`, with internal OTP workers, Phoenix asset builds and runtime secret detection. A single nested service now keeps its own build directory.

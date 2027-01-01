@@ -3,6 +3,7 @@ import type { AppContext } from './context.js'
 import { deployments, nodes, services } from '../db/schema.js'
 import { ApiError } from './errors.js'
 import { cleanReason } from './deploy-progress.js'
+import { readCrash } from '../heartbeat/crashes.js'
 
 export type StoredBuildLog = { serviceId?: string; service: string; deploymentId?: string; nodeId: string; text: string; at: number }
 
@@ -91,8 +92,27 @@ export async function readServiceLogs(
     : latest?.nodeId ? { id: latest.nodeId, name: latest.nodeName ?? 'unknown' } : null
   if (nodeId && !target) throw ApiError.notFound('Node in this fleet')
   const retained = async () => {
+    // What the container itself printed answers "why did it die" better than
+    // the build that produced it, so it comes first when it was captured.
+    const crash = latest ? await readCrash(ctx, service.id, latest.id) : null
+    if (latest && crash?.logs) {
+      const lines = crash.logs.split('\n').filter(Boolean)
+      if (latest.failureReason) lines.push('Deployment failure: ' + cleanReason(latest.failureReason))
+      return {
+        service: service.name,
+        node: target ?? null,
+        deploymentId: latest.id,
+        status: latest.status,
+        capturedAt: crash.capturedAt.toISOString(),
+        available: true,
+        lines,
+        source: 'crash',
+        diagnostic: `Last output of deployment ${latest.id.slice(0, 8)} before its container was removed: ${crash.cause}. This is not a live container log.`,
+      }
+    }
     const build = latest ? await retainedBuildLogs(ctx, service.id, latest.id) : await retainedBuildLogs(ctx, service.id)
     const lines = build.flatMap(entry => entry.text.split(/\r?\n/).filter(Boolean))
+    if (crash) lines.push('Container failure: ' + crash.cause)
     if (latest?.failureReason) lines.push('Deployment failure: ' + cleanReason(latest.failureReason))
     const label = options.previous ? 'previous deployment' : options.deploymentId ? `deployment ${options.deploymentId.slice(0, 8)}` : 'latest deployment'
     return {

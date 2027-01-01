@@ -8,6 +8,7 @@ import { alertsCommand } from './alerts.js'
 import { configCommand, useCommand } from './config.js'
 import { diffCommand } from './diff.js'
 import { timelineCommand } from './timeline.js'
+import { crashCommand } from './crash.js'
 import { doctorCommand } from './doctor.js'
 import { updatesCommand } from './updates.js'
 import { upCommand } from './up.js'
@@ -79,6 +80,7 @@ export const commands: Record<string, Command> = {
   deployments: deploymentsCommand,
   timeline: timelineCommand,
   logs: logsCommand,
+  crash: crashCommand,
   restart: restartCommand,
   rollback: rollbackCommand,
   events: eventsCommand,

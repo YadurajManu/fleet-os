@@ -26,6 +26,7 @@ import { recordAudit } from '../lib/audit.js'
 import { requireBuildSecrets, resolveSecrets } from '../secrets/store.js'
 import { ApiError } from './errors.js'
 import { readServiceLogs } from './service-logs.js'
+import { readCrash, rollbackFrom } from '../heartbeat/crashes.js'
 import { openDeployment, phaseWriter, readProgress } from './deploy-progress.js'
 import { buildDeploymentTimeline } from './deploy-timeline.js'
 import { requireFleetPermission, requireUser } from './guards.js'
@@ -284,6 +285,24 @@ export async function serviceRoutes(app: FastifyInstance) {
         deploymentId: query.deployment,
         previous,
       })
+    }
+  )
+
+  /** Why the last container died. Same permission as logs, because it holds some. */
+  app.get(
+    '/services/:serviceId/crash',
+    { preHandler: requireServicePermission('logs.read') },
+    async (req) => {
+      const { service, orgId } = await loadService(app, req.params as { serviceId: string })
+      const { deployment } = z.object({ deployment: z.string().uuid().optional() }).parse(req.query ?? {})
+      const crash = await readCrash(app.ctx, service.id, deployment)
+      return {
+        service: service.name,
+        crash: crash && {
+          ...crash,
+          rolledBackTo: await rollbackFrom(app.ctx, orgId, service.id, crash.deploymentId),
+        },
+      }
     }
   )
 

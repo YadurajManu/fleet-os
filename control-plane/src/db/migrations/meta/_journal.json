@@ -372,6 +372,13 @@
       "when": 1798140208248,
       "tag": "0052_managed_replica_safety",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1798771360437,
+      "tag": "0053_deployment_crashes",
+      "breakpoints": true
     }
   ]
 }

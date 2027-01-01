@@ -1,5 +1,6 @@
 import { runDueDeletions } from './auth/account-deletion.js'
 import { compactSamples } from './heartbeat/samples.js'
+import { pruneCrashes } from './heartbeat/crashes.js'
 import { pruneExpiredTokens } from './auth/email-tokens.js'
 import { deletionCompleteEmail } from './email/templates.js'
 import type { AppContext } from './api/context.js'
@@ -33,6 +34,7 @@ export type JanitorResult = {
   closureEmailsSent: number
   tokensPruned: number
   samplesRolledUp: number
+  crashesPruned: number
 }
 
 export async function runJanitor(ctx: AppContext, log?: Logger): Promise<JanitorResult> {
@@ -41,6 +43,7 @@ export async function runJanitor(ctx: AppContext, log?: Logger): Promise<Janitor
     closureEmailsSent: 0,
     tokensPruned: 0,
     samplesRolledUp: 0,
+    crashesPruned: 0,
   }
 
   const deleted = await runDueDeletions(ctx, log)
@@ -67,6 +70,9 @@ export async function runJanitor(ctx: AppContext, log?: Logger): Promise<Janitor
 
   result.tokensPruned = await pruneExpiredTokens(ctx)
   if (result.tokensPruned) log?.info({ pruned: result.tokensPruned }, 'expired auth tokens pruned')
+
+  result.crashesPruned = await pruneCrashes(ctx)
+  if (result.crashesPruned) log?.info({ pruned: result.crashesPruned }, 'old crash reports pruned')
 
   return result
 }

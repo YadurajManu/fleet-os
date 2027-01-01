@@ -410,6 +410,9 @@ func runReconciler(ctx context.Context, engine *reconcile.Engine, api *client.Cl
 
 		actions, err := engine.Reconcile(ctx, desired)
 		reporter.ObserveReconcile(actions, err)
+		// Before the error check: a report left from an earlier pass is still
+		// worth sending when Docker is down on this one.
+		engine.FlushCrashes(ctx)
 		if err != nil {
 			log.Warn("reconcile failed", "err", err)
 			continue
