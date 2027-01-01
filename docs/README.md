@@ -9,6 +9,7 @@ Start with the [project README](../README.md) for installation and a first deplo
 | [Agent delegated builds](agent-delegated-builds.md) | Enable a builder and understand its limits |
 | [CLI experience](cli-experience.md) | Pairing and command workflows |
 | [App Store](app-store.md) | Install ready-made apps, and how to add one |
+| [Cloudflare custom domains](cloudflare-custom-domains.md) | Automatic DNS with Cloudflare OAuth, plus the manual fallback |
 | [Email notifications](email-notifications.md) | Notification behavior and configuration |
 | [Uninstall](uninstall.md) | Remove a local agent safely |
 

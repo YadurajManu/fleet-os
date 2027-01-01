@@ -379,6 +379,13 @@
       "when": 1798771360437,
       "tag": "0053_deployment_crashes",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1798800000000,
+      "tag": "0054_dns_provider_connections",
+      "breakpoints": true
     }
   ]
 }

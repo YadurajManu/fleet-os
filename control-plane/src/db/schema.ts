@@ -519,6 +519,73 @@ export const serviceDomains = pgTable('service_domains', {
   index('service_domains_service_idx').on(t.serviceId),
 ])
 
+/** Org-scoped DNS provider credentials. Tokens never leave the control plane. */
+export const dnsConnections = pgTable('dns_connections', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  orgId: uuid('org_id').notNull().references(() => orgs.id, { onDelete: 'cascade' }),
+  createdByUserId: uuid('created_by_user_id'),
+  provider: text('provider').notNull(),
+  authKind: text('auth_kind').notNull(), // oauth | api_token
+  providerAccountId: text('provider_account_id'),
+  providerAccountName: text('provider_account_name'),
+  encryptedAccessToken: jsonb('encrypted_access_token').$type<SealedSecret>().notNull(),
+  encryptedRefreshToken: jsonb('encrypted_refresh_token').$type<SealedSecret>(),
+  tokenExpiresAt: timestamp('token_expires_at', { withTimezone: true }),
+  scopes: text('scopes'),
+  status: text('status').notNull().default('connected'),
+  lastError: text('last_error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  index('dns_connections_org_idx').on(t.orgId),
+])
+
+/** Automatic DNS provisioning for one custom domain. Manual domains have no row. */
+export const domainDnsConfigs = pgTable('domain_dns_configs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  domainId: uuid('domain_id').notNull().references(() => serviceDomains.id, { onDelete: 'cascade' }),
+  serviceId: uuid('service_id').notNull().references(() => services.id, { onDelete: 'cascade' }),
+  orgId: uuid('org_id').notNull().references(() => orgs.id, { onDelete: 'cascade' }),
+  connectionId: uuid('connection_id').references(() => dnsConnections.id, { onDelete: 'set null' }),
+  provider: text('provider'),
+  zoneId: text('zone_id'),
+  zoneName: text('zone_name'),
+  hostname: text('hostname').notNull(),
+  state: text('state').notNull().default('PENDING'),
+  ownershipVerified: boolean('ownership_verified').notNull().default(false),
+  managedRecords: jsonb('managed_records').$type<Array<{ id: string; type: string; name: string; content: string }>>().notNull().default([]),
+  tlsStatus: text('tls_status'),
+  detectedProvider: text('detected_provider'),
+  lastVerifiedAt: timestamp('last_verified_at', { withTimezone: true }),
+  lastError: text('last_error'),
+  retryCount: integer('retry_count').notNull().default(0),
+  nextRetryAt: timestamp('next_retry_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('domain_dns_configs_domain_key').on(t.domainId),
+  index('domain_dns_configs_state_idx').on(t.state, t.nextRetryAt),
+  index('domain_dns_configs_org_idx').on(t.orgId),
+])
+
+export const dnsChangeAudits = pgTable('dns_change_audits', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  orgId: uuid('org_id').notNull().references(() => orgs.id, { onDelete: 'cascade' }),
+  actorUserId: uuid('actor_user_id'),
+  domainId: uuid('domain_id'),
+  connectionId: uuid('connection_id'),
+  hostname: text('hostname').notNull(),
+  operation: text('operation').notNull(),
+  providerRecordId: text('provider_record_id'),
+  previous: jsonb('previous').$type<Record<string, unknown> | null>(),
+  next: jsonb('next').$type<Record<string, unknown> | null>(),
+  result: text('result').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  index('dns_change_audits_org_idx').on(t.orgId, t.createdAt),
+  index('dns_change_audits_domain_idx').on(t.domainId),
+])
+
 export const deployments = pgTable(
   'deployments',
   {

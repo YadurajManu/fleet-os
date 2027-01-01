@@ -14,6 +14,7 @@ import { serviceRoutes } from './api/services.routes.js'
 import { appRoutes } from './api/apps.routes.js'
 import { taskRoutes } from './api/tasks.routes.js'
 import { domainRoutes } from './api/domains.routes.js'
+import { dnsRoutes } from './api/dns.routes.js'
 import { secretRoutes } from './api/secrets.routes.js'
 import { backupRoutes } from './api/backups.routes.js'
 import { setupTunnelServer } from './tunnel/registry.js'
@@ -125,6 +126,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(appRoutes)
   await app.register(taskRoutes)
   await app.register(domainRoutes)
+  await app.register(dnsRoutes)
   await app.register(secretRoutes)
   await app.register(backupRoutes)
   await app.register(opsRoutes)

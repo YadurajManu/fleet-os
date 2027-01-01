@@ -2,8 +2,9 @@ import { and, eq, isNotNull, or } from 'drizzle-orm'
 import { resolve4 } from 'node:dns/promises'
 import { z } from 'zod'
 import type { FastifyInstance } from 'fastify'
-import { services, serviceDomains } from '../db/schema.js'
+import { services, serviceDomains, domainDnsConfigs } from '../db/schema.js'
 import { domainDns, domainKind, domainTls, newDomainChallenge, normalizeDomain } from '../ingress/domains.js'
+import { removeManagedRecords } from '../dns/provision.js'
 import { invalidateRouteHosts } from '../ingress/routes.js'
 import { recordAudit } from '../lib/audit.js'
 import { ApiError } from './errors.js'
@@ -30,10 +31,22 @@ export async function domainRoutes(app: FastifyInstance) {
   app.get('/services/:serviceId/domains', { preHandler: requireServicePermission('service.read') }, async (req) => {
     const { service } = await loadService(app, req.params as { serviceId: string })
     const domains = await db.select().from(serviceDomains).where(eq(serviceDomains.serviceId, service.id))
+    const configs = domains.length
+      ? await db.select().from(domainDnsConfigs).where(eq(domainDnsConfigs.serviceId, service.id))
+      : []
+    const byDomain = new Map(configs.map((row) => [row.domainId, row]))
     const targetAddresses = await resolve4(target).catch(() => [] as string[])
     return { managed: service.hostname, primary: service.domain ?? service.hostname, target, targetAddresses,
-      domains: domains.map((d) => ({ ...d, primary: d.host === service.domain,
-        status: d.kind === 'managed_alias' ? 'attached' : d.tlsVerifiedAt ? 'https_verified' : d.verifiedAt ? 'ownership_verified' : 'waiting_for_ownership' })) }
+      domains: domains.map((d) => {
+        const provisioning = byDomain.get(d.id)
+        return { ...d, primary: d.host === service.domain,
+          status: d.kind === 'managed_alias' ? 'attached' : d.tlsVerifiedAt ? 'https_verified' : d.verifiedAt ? 'ownership_verified' : 'waiting_for_ownership',
+          provisioning: provisioning ? {
+            state: provisioning.state, provider: provisioning.provider, zoneName: provisioning.zoneName,
+            tlsStatus: provisioning.tlsStatus, lastVerifiedAt: provisioning.lastVerifiedAt, lastError: provisioning.lastError,
+            detectedProvider: provisioning.detectedProvider, connectionId: provisioning.connectionId,
+          } : null }
+      }) }
   })
 
   app.post('/services/:serviceId/domains', { preHandler: requireServicePermission('service.update') }, async (req, reply) => {
@@ -144,14 +157,16 @@ export async function domainRoutes(app: FastifyInstance) {
     const [domain] = await db.select().from(serviceDomains).where(and(eq(serviceDomains.id, domainId), eq(serviceDomains.serviceId, service.id))).limit(1)
     if (!domain) throw ApiError.notFound('Domain')
     if (domain.source === 'manifest') throw ApiError.conflict('manifest_owned', 'Remove this domain from fleet.yaml and apply the manifest')
+    const body = z.object({ removeDns: z.boolean().optional() }).safeParse(req.body ?? {})
+    const removedRecords = body.success && body.data.removeDns ? await removeManagedRecords(app.ctx, domain.id, req.userId) : 0
     await db.transaction(async (tx) => {
       if (service.domain === domain.host) await tx.update(services).set({ domain: null }).where(eq(services.id, service.id))
       await tx.delete(serviceDomains).where(eq(serviceDomains.id, domain.id))
       await recordAudit(tx, { orgId, actorUserId: req.userId, action: 'service.domain_removed',
-        targetType: 'service', targetId: service.id, metadata: { host: domain.host } })
+        targetType: 'service', targetId: service.id, metadata: { host: domain.host, removedRecords } })
     })
     await invalidateRouteHosts(app.ctx, [domain.host])
-    return { removed: domain.host, primary: service.domain === domain.host ? service.hostname : service.domain ?? service.hostname }
+    return { removed: domain.host, removedRecords, primary: service.domain === domain.host ? service.hostname : service.domain ?? service.hostname }
   })
 
   // Caddy queries this over the private Compose network before issuing TLS.
