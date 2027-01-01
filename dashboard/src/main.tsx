@@ -12,6 +12,8 @@ import Databases from './pages/Databases'
 import DatabaseDetail from './pages/DatabaseDetail'
 import ServiceDetail from './pages/ServiceDetail'
 import Events from './pages/Events'
+import Apps from './pages/Apps'
+import AppDetail from './pages/AppDetail'
 import Alerts from './pages/Alerts'
 import Secrets from './pages/Secrets'
 import Settings from './pages/Settings'
@@ -105,6 +107,8 @@ function Gate() {
         <Route path="databases/:project/:databaseId" element={<DatabaseDetail />} />
         <Route path="services" element={<Services />} />
         <Route path="services/:serviceId" element={<ServiceDetail />} />
+        <Route path="apps" element={<Apps />} />
+        <Route path="apps/:slug" element={<AppDetail />} />
         <Route path="events" element={<Events />} />
         <Route path="alerts" element={<Alerts />} />
         <Route path="secrets" element={<Secrets />} />

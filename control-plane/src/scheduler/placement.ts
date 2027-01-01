@@ -24,7 +24,7 @@ const TIER_RANK: Record<ReliabilityTier, number> = {
  */
 export const WEIGHTS = { headroom: 0.5, reliability: 0.3, load: 0.2 } as const
 
-const freeRam = (node: NodeSnapshot) => Math.max(0, (node.effectiveMemBytes ? node.effectiveMemBytes / 1048576 : node.ramMb) - node.committedRamMb)
+export const freeRam = (node: NodeSnapshot) => Math.max(0, (node.effectiveMemBytes ? node.effectiveMemBytes / 1048576 : node.ramMb) - node.committedRamMb)
 
 /**
  * Hard constraints. Every one of these is a yes or no — nothing here is a
