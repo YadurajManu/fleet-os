@@ -163,7 +163,7 @@ export const APPS: StoreApp[] = [
     image: 'grafana/grafana:13.4.1',
     port: 3000,
     health: '/api/health',
-    ramMb: 512,
+    ramMb: 768,
     data: '/var/lib/grafana',
     secrets: ['ADMIN_PASSWORD'],
     env: (v) => ({
@@ -253,7 +253,7 @@ export const APPS: StoreApp[] = [
     image: 'sissbruecker/linkding:1.47.0',
     port: 9090,
     health: '/health',
-    ramMb: 256,
+    ramMb: 384,
     data: '/etc/linkding/data',
     secrets: ['ADMIN_PASSWORD'],
     env: (v) => ({
