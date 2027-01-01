@@ -219,6 +219,17 @@ func (p *Prober) record(s *state, ok bool) {
 	}
 }
 
+// Statuses is every current verdict, keyed by deployment.
+func (p *Prober) Statuses() map[string]string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make(map[string]string, len(p.states))
+	for id, s := range p.states {
+		out[id] = s.status
+	}
+	return out
+}
+
 // Status is the last verdict for a deployment, or "" when it is not probed —
 // which the caller must treat as "no opinion", never as unhealthy.
 func (p *Prober) Status(deploymentID string) string {

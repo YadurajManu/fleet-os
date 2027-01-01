@@ -146,6 +146,7 @@ flowchart LR
 | `fleet changes <svc>` | Preview local snapshot diffs without uploading |
 | `fleet up` / `fleet deploy <svc>` | Apply manifest and build/deploy services |
 | `fleet logs <svc> --follow` | Stream build and container logs |
+| `fleet crash <svc>` | Show why the last container died, even after a rollback |
 | `fleet status` / `fleet where <svc>` | Inspect node health and placement decisions |
 | `fleet secrets set KEY` | Store an encrypted secret without echoing its value |
 | `fleet domains add <svc> <host>` | Attach and verify a custom HTTPS domain |

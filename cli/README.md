@@ -120,6 +120,8 @@ fleet logs web --follow
 | `fleet domains rm <svc> <host>` | Remove an additional domain without removing the permanent Fleet URL |
 | `fleet logs <svc> --follow` | Live SSE stream of container logs |
 | `fleet logs <svc>` | Read the current log tail |
+| `fleet logs <svc> --previous` | Read the last output of the previous or failed release |
+| `fleet crash <svc> [deployment]` | Show why the last container died, and what it printed first |
 | `fleet restart <svc>` | Restart a service |
 | `fleet rollback <svc>` | Roll back to previous deployment |
 | `fleet reschedule <svc>` | Force scheduler to migrate service |
@@ -233,6 +235,8 @@ Secret imports skip empty or whitespace-only values with a warning and keep impo
 Deployment progress shows the underlying reconciliation error while retries are in progress. Invalid image references fail without waiting for the full rollout timeout. `fleet explain <service>` provides the recorded cause and next steps, including for a pending rollout that has reported an error.
 
 `fleet logs <service>` and `fleet logs <service> --follow` fall back to retained build/deployment output when no container is available. Retained output is labeled; build logs are kept for up to 24 hours.
+
+When a container fails, the agent saves its last 200 log lines, exit code, out-of-memory flag and restart count before removing it. `fleet crash <service>` shows that report, and `fleet logs <service> --previous` shows the saved output, including after an automatic rollback. Reports are kept for 30 days, one per deployment. Fleet removes the service's current secret values and passwords in connection URLs before storing the output; other sensitive data your application prints is kept as is. This needs a control plane and agent that both support crash reports.
 
 An explicit pairing token with an existing agent identity now produces an error instead of silently resuming. Existing credentials are preserved. Normal agent restarts continue to use saved credentials.
 

@@ -54,6 +54,10 @@ type Engine struct {
 	// Only ever touched by the reconcile goroutine, which is the single caller
 	// of Reconcile, so it needs no synchronisation.
 	settled bool
+
+	// Evidence from failed containers that has not reached the control plane
+	// yet. Like settled, only ever touched by the reconcile goroutine.
+	crashes []client.CrashReport
 }
 
 // probeTargets is the subset of desired state the agent can probe itself:
@@ -206,7 +210,11 @@ func (e *Engine) Reconcile(ctx context.Context, desired *client.DesiredState) (a
 	// Told before anything is started, so a service that comes up between here
 	// and the next pass is already being watched when its first heartbeat is
 	// assembled.
+	var verdicts map[string]string
 	if e.Health != nil {
+		// Read first: Track forgets a deployment that is no longer wanted, and
+		// that verdict is why a failed release is about to be removed.
+		verdicts = e.Health.Statuses()
 		e.Health.Track(probeTargets(desired))
 	}
 	if e.Discover != nil {
@@ -291,6 +299,7 @@ services:
 			// Same deployment, but stopped or on the wrong network. Tear it
 			// down before bringing it back, so the name is free.
 			verb = "replaced"
+			e.recordCrash(ctx, existing, verdicts[svc.DeploymentID])
 			if err := e.Docker.Remove(ctx, existing.ID); err != nil {
 				e.stageError(svc, "remove old: "+err.Error(), desired.RegistryAuth)
 				actions = append(actions, Action{svc.Name, "failed", "remove old: " + err.Error()})
@@ -348,6 +357,7 @@ services:
 			continue
 		}
 
+		e.recordCrash(ctx, c, verdicts[id])
 		if err := e.Docker.Remove(ctx, c.ID); err != nil {
 			actions = append(actions, Action{name, "failed", "remove: " + err.Error()})
 			continue

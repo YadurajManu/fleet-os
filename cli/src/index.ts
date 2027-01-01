@@ -62,6 +62,7 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
       ['tune', 'Compare each reservation with the memory the service actually used'],
       ['deployments <service>', 'Release history with local snapshots, Git commits, nodes, and digests'],
       ['logs <service> --follow', 'Follow the latest agent-reported container tail'],
+      ['crash <service> [deployment]', 'Why the last container died, and what it printed first'],
       ['events', 'Unified event timeline'],
     ],
   ],

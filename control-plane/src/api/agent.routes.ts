@@ -17,6 +17,7 @@ import { recordSamples } from '../heartbeat/samples.js'
 import { buildEnv } from '../secrets/store.js'
 import { invalidateRoutesForService } from '../ingress/routes.js'
 import { recordCanaryHealthy, evaluateCanaryHealth } from '../heartbeat/watchdog.js'
+import { crashReport, recordCrash } from '../heartbeat/crashes.js'
 import { databaseCapabilities } from '../databases/capabilities.js'
 import { connectorSpec } from '../databases/connector.js'
 import { projectDatabaseNetwork } from '../databases/engines.js'
@@ -720,6 +721,18 @@ export async function agentRoutes(app: FastifyInstance) {
     }
 
     return { ok: true, interval_sec: app.ctx.config.HEARTBEAT_INTERVAL_SEC }
+  })
+
+  /** What a failed container left behind, sent once by the node that removed it. */
+  app.post('/agent/crashes', { preHandler: requireAgent }, async (req, reply) => {
+    const parsed = crashReport.safeParse(req.body)
+    if (!parsed.success) {
+      throw ApiError.unprocessable('invalid_crash_report', 'Crash report rejected', parsed.error.issues)
+    }
+    if (!(await recordCrash(app.ctx, req.agentNodeId!, parsed.data))) {
+      throw ApiError.notFound('Deployment on this node')
+    }
+    return reply.code(204).send()
   })
 
   /**

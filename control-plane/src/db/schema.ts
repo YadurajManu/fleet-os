@@ -558,6 +558,38 @@ export const deployments = pgTable(
   ]
 )
 
+/**
+ * What a failed container left behind, captured by the agent just before it
+ * removed it. One row per deployment: a crash loop replaces its own evidence.
+ *
+ * Its own table rather than columns on `deployments`, which is read whole on
+ * hot paths that have no use for 32 KB of log output.
+ */
+export const deploymentCrashes = pgTable(
+  'deployment_crashes',
+  {
+    deploymentId: uuid('deployment_id')
+      .primaryKey()
+      .references(() => deployments.id, { onDelete: 'cascade' }),
+    containerId: text('container_id').notNull(),
+    state: text('state'),
+    /** Null when the container was running again, so the code was not known. */
+    exitCode: integer('exit_code'),
+    oomKilled: boolean('oom_killed').notNull().default(false),
+    restarts: integer('restarts').notNull().default(0),
+    health: text('health'),
+    error: text('error'),
+    memoryLimitMb: integer('memory_limit_mb'),
+    /** By the node's clock. */
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    /** Redacted before it is stored. */
+    logs: text('logs').notNull().default(''),
+    capturedAt: timestamp('captured_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('deployment_crashes_captured_idx').on(t.capturedAt)]
+)
+
 export const placementEvents = pgTable(
   'placement_events',
   {

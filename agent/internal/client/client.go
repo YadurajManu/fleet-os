@@ -155,6 +155,26 @@ type LogTail struct {
 	Text      string `json:"text"`
 }
 
+// CrashReport is what a failed container left behind, read just before the
+// agent removed it. Sent on its own rather than in a heartbeat because it must
+// survive a lost request, and a heartbeat is never retried.
+type CrashReport struct {
+	DeploymentID string `json:"deployment_id"`
+	ContainerID  string `json:"container_id"`
+	State        string `json:"state,omitempty"`
+	// Nil when the container was running at the time, so its last exit code
+	// was no longer known.
+	ExitCode      *int       `json:"exit_code,omitempty"`
+	OOMKilled     bool       `json:"oom_killed"`
+	Restarts      int        `json:"restarts"`
+	Health        string     `json:"health,omitempty"`
+	Error         string     `json:"error,omitempty"`
+	MemoryLimitMb int        `json:"memory_limit_mb,omitempty"`
+	StartedAt     *time.Time `json:"started_at,omitempty"`
+	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+	Logs          string     `json:"logs"`
+}
+
 type HeartbeatResponse struct {
 	OK          bool `json:"ok"`
 	IntervalSec int  `json:"interval_sec"`
@@ -313,6 +333,11 @@ func (c *Client) SendHeartbeat(ctx context.Context, hb Heartbeat) (*HeartbeatRes
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ReportCrash delivers one failed container's evidence.
+func (c *Client) ReportCrash(ctx context.Context, report CrashReport) error {
+	return c.do(ctx, http.MethodPost, "/agent/crashes", report, nil)
 }
 
 func (c *Client) DesiredState(ctx context.Context) (*DesiredState, error) {

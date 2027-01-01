@@ -518,15 +518,24 @@ func (c *Client) ListManaged(ctx context.Context) ([]ContainerSummary, error) {
 }
 
 type inspectResponse struct {
-	ID    string `json:"Id"`
-	State struct {
-		Status   string `json:"Status"`
-		Running  bool   `json:"Running"`
-		ExitCode int    `json:"ExitCode"`
-		Health   *struct {
+	ID           string `json:"Id"`
+	RestartCount int    `json:"RestartCount"`
+	State        struct {
+		Status     string    `json:"Status"`
+		Running    bool      `json:"Running"`
+		Restarting bool      `json:"Restarting"`
+		OOMKilled  bool      `json:"OOMKilled"`
+		ExitCode   int       `json:"ExitCode"`
+		Error      string    `json:"Error"`
+		StartedAt  time.Time `json:"StartedAt"`
+		FinishedAt time.Time `json:"FinishedAt"`
+		Health     *struct {
 			Status string `json:"Status"`
 		} `json:"Health"`
 	} `json:"State"`
+	HostConfig struct {
+		Memory int64 `json:"Memory"`
+	} `json:"HostConfig"`
 	Config struct {
 		Image  string            `json:"Image"`
 		Labels map[string]string `json:"Labels"`
@@ -541,6 +550,18 @@ type ContainerState struct {
 	ExitCode int
 	Image    string
 	Labels   map[string]string
+	// Waiting for Docker to start it again. Docker reports Running as true
+	// during this, so check Restarting first.
+	Restarting bool
+	OOMKilled  bool
+	Restarts   int
+	// Docker's own reason a container could not be started.
+	Error string
+	// Zero when it has not happened.
+	StartedAt  time.Time
+	FinishedAt time.Time
+	// Bytes; zero means no limit.
+	MemoryLimit int64
 }
 
 func (c *Client) Inspect(ctx context.Context, name string) (*ContainerState, error) {
@@ -555,6 +576,14 @@ func (c *Client) Inspect(ctx context.Context, name string) (*ContainerState, err
 		ExitCode: out.State.ExitCode,
 		Image:    out.Config.Image,
 		Labels:   out.Config.Labels,
+
+		Restarting:  out.State.Restarting,
+		OOMKilled:   out.State.OOMKilled,
+		Restarts:    out.RestartCount,
+		Error:       out.State.Error,
+		StartedAt:   out.State.StartedAt,
+		FinishedAt:  out.State.FinishedAt,
+		MemoryLimit: out.HostConfig.Memory,
 	}
 	if out.State.Health != nil {
 		state.Health = out.State.Health.Status
