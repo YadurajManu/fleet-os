@@ -13,6 +13,7 @@ export type Route = {
   /** Where the proxy actually connects, e.g. 192.168.1.40:31245 */
   upstream: string
   healthCheckPath: string
+  redirect?: { code: number; host: string } | undefined
 }
 
 const ROUTE_KEY = (hostname: string) => `route:${hostname.toLowerCase()}`
@@ -76,6 +77,7 @@ export async function resolveRoute(ctx: AppContext, hostname: string): Promise<R
     // Without the ordering this is a coin flip between them.
     .orderBy(sql`case ${deployments.status} when 'running' then 0 else 1 end`, desc(deployments.startedAt))
 
+  let redirect: Route['redirect']
   let candidates = rows
   if (!candidates.length) {
     const byDomain = await ctx.db
@@ -110,7 +112,8 @@ export async function resolveRoute(ctx: AppContext, hostname: string): Promise<R
   if (!candidates.length) {
     // Only verified aliases route. Saving a custom domain is not proof that
     // the caller owns it; the permanent managed hostname remains available.
-    candidates = await ctx.db.select({
+    const aliases = await ctx.db.select({
+      redirectCode: serviceDomains.redirectCode, target: sql<string>`coalesce(${services.domain}, ${services.hostname})`,
       serviceId: services.id, serviceName: services.name, fleetId: services.fleetId,
       healthCheckPath: services.healthCheckPath, containerPort: services.containerPort,
       nodeId: nodes.id, nodeName: nodes.name, advertiseAddr: nodes.advertiseAddr,
@@ -121,6 +124,11 @@ export async function resolveRoute(ctx: AppContext, hostname: string): Promise<R
       .innerJoin(nodes, eq(nodes.id, deployments.nodeId))
       .where(and(eq(serviceDomains.host, host), isNotNull(serviceDomains.verifiedAt), eq(services.internal, false)))
       .orderBy(sql`case ${deployments.status} when 'running' then 0 else 1 end`, desc(deployments.startedAt))
+    candidates = aliases
+    const alias = aliases[0]
+    if (alias?.redirectCode && alias.target && alias.target !== host && /^[a-z0-9.-]+$/i.test(alias.target)) {
+      redirect = { code: alias.redirectCode, host: alias.target }
+    }
   }
 
   /**
@@ -136,10 +144,12 @@ export async function resolveRoute(ctx: AppContext, hostname: string): Promise<R
    * chosen — an internal service has no host port by design, and a node that
    * has not reported its address cannot be reached.
    */
-  const usable = candidates.filter((c) => c.advertiseAddr && c.hostPort)
+  const usable = candidates.filter((c) => c.advertiseAddr && c.hostPort && c.nodeStatus !== 'offline')
   // Only rows of the same status compete. The ordering above already put
   // proven releases first, so this takes every equally-good one and no more.
-  const best = usable.filter((c) => c.status === usable[0]?.status)
+  const sameStatus = usable.filter((c) => c.status === usable[0]?.status)
+  const accepting = sameStatus.filter(c => c.nodeStatus !== 'draining')
+  const best = accepting.length ? accepting : sameStatus
 
   if (!best.length) {
     // Cache the miss too, so an unknown host cannot turn into a database
@@ -150,6 +160,7 @@ export async function resolveRoute(ctx: AppContext, hostname: string): Promise<R
 
   const routes: Route[] = best.map((row) => ({
     hostname: host,
+    redirect,
     serviceId: row.serviceId,
     serviceName: row.serviceName,
     fleetId: row.fleetId,

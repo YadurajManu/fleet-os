@@ -235,6 +235,23 @@ describe('routing and failover', () => {
     assert.equal((await resolveRoute(ctx, host))?.nodeName, 'node-a')
   })
 
+  test('verified aliases redirect only to this service primary and preserve the request path', async () => {
+    const [svc] = await ctx.db.select().from(services).where(eq(services.id, serviceId))
+    const host = `redirect-${serviceId}.example.com`
+    const [alias] = await ctx.db.insert(serviceDomains).values({
+      serviceId, host, kind: 'custom', source: 'api', verifiedAt: new Date(), tlsVerifiedAt: new Date(),
+    }).returning()
+    for (const code of [301, 302, 307, 308]) {
+      await ctx.db.update(serviceDomains).set({ redirectCode: code }).where(eq(serviceDomains.id, alias!.id))
+      await invalidateRoutesForService(ctx, serviceId)
+      const response = await get(host, '//other.example/path?q=2')
+      assert.equal(response.status, code)
+      assert.equal(response.headers.location, `https://${svc!.hostname}//other.example/path?q=2`)
+    }
+    await ctx.db.delete(serviceDomains).where(eq(serviceDomains.id, alias!.id))
+    await ctx.redis.del('route:' + host)
+  })
+
   test('FR-8: the same URL follows the service to a new node', async () => {
     // Exactly what a failover does: supersede, place elsewhere, repoint.
     await ctx.db

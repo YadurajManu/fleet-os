@@ -5,7 +5,7 @@ import { services, serviceDomains, domainDnsConfigs } from '../db/schema.js'
 import { domainDns, domainKind, inspectDomainTls, newDomainChallenge, normalizeDomain } from '../ingress/domains.js'
 import { provisioningStages, removeManagedRecords } from '../dns/provision.js'
 import { resolvePublicAddresses } from '../dns/lookup.js'
-import { invalidateRouteHosts } from '../ingress/routes.js'
+import { invalidateRoutesForService, invalidateRouteHosts } from '../ingress/routes.js'
 import { recordAudit } from '../lib/audit.js'
 import { ApiError } from './errors.js'
 import { loadService, requireServicePermission } from './services.routes.js'
@@ -130,6 +130,28 @@ export async function domainRoutes(app: FastifyInstance) {
       status: !dns.ownership ? 'waiting_for_ownership' : !dns.routing ? 'waiting_for_routing' : !tls ? 'securing_https' : 'https_verified' }
   })
 
+  app.post('/services/:serviceId/domains/:domainId/redirect', { preHandler: requireServicePermission('service.update') }, async (req) => {
+    const { serviceId, domainId } = idParams.parse(req.params)
+    const { orgId } = await loadService(app, { serviceId })
+    const body = z.object({ code: z.union([z.literal(301), z.literal(302), z.literal(307), z.literal(308), z.null()]) }).safeParse(req.body)
+    if (!body.success) throw ApiError.badRequest('invalid_redirect', 'Choose 301, 302, 307, 308 or null')
+    const { code } = body.data
+    const result = await db.transaction(async tx => {
+      const [service] = await tx.select().from(services).where(eq(services.id, serviceId)).for('update')
+      const [domain] = await tx.select().from(serviceDomains).where(and(eq(serviceDomains.id, domainId), eq(serviceDomains.serviceId, serviceId))).for('update')
+      if (!service || !domain) throw ApiError.notFound('Domain')
+      const target = service.domain ?? service.hostname
+      if (code && (!target || service.internal || target === domain.host || !domain.verifiedAt || (domain.kind === 'custom' && !domain.tlsVerifiedAt)))
+        throw ApiError.unprocessable('redirect_not_ready', 'Verify HTTPS and choose a different primary URL first')
+      await tx.update(serviceDomains).set({ redirectCode: code }).where(eq(serviceDomains.id, domainId))
+      await recordAudit(tx, { orgId, actorUserId: req.userId, action: 'service.domain_redirect',
+        targetType: 'service', targetId: serviceId, metadata: { host: domain.host, code, target } })
+      return { code, target: code ? target : null }
+    })
+    await invalidateRoutesForService(app.ctx, serviceId)
+    return result
+  })
+
   app.post('/services/:serviceId/domains/:domainId/primary', { preHandler: requireServicePermission('service.update') }, async (req) => {
     const { serviceId, domainId } = idParams.parse(req.params)
     const { service, orgId } = await loadService(app, { serviceId })
@@ -145,9 +167,13 @@ export async function domainRoutes(app: FastifyInstance) {
     }
     await db.transaction(async (tx) => {
       await tx.update(services).set({ domain: domain.host }).where(eq(services.id, service.id))
+      const attached = await tx.update(serviceDomains).set({ redirectCode: null })
+        .where(and(eq(serviceDomains.id, domain.id), eq(serviceDomains.serviceId, service.id), isNotNull(serviceDomains.verifiedAt))).returning()
+      if (!attached.length) throw ApiError.conflict('domain_changed', 'Refresh domains and retry')
       await recordAudit(tx, { orgId, actorUserId: req.userId, action: 'service.domain_primary',
         targetType: 'service', targetId: service.id, metadata: { host: domain.host } })
     })
+    await invalidateRoutesForService(app.ctx, service.id)
     return { primary: domain.host }
   })
 
@@ -159,6 +185,7 @@ export async function domainRoutes(app: FastifyInstance) {
       await recordAudit(tx, { orgId, actorUserId: req.userId, action: 'service.domain_primary',
         targetType: 'service', targetId: service.id, metadata: { host: service.hostname } })
     })
+    await invalidateRoutesForService(app.ctx, service.id)
     return { primary: service.hostname }
   })
 
@@ -177,6 +204,7 @@ export async function domainRoutes(app: FastifyInstance) {
         targetType: 'service', targetId: service.id, metadata: { host: domain.host, removedRecords } })
     })
     await invalidateRouteHosts(app.ctx, [domain.host])
+    await invalidateRoutesForService(app.ctx, service.id)
     return { removed: domain.host, removedRecords, primary: service.domain === domain.host ? service.hostname : service.domain ?? service.hostname }
   })
 

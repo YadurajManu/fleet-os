@@ -89,6 +89,13 @@ async function handle(
     )
   }
 
+  if (route.redirect) {
+    const path = req.url?.startsWith('/') ? req.url : '/'
+    res.writeHead(route.redirect.code, { location: `https://${route.redirect.host}${path}`, 'cache-control': 'no-store' })
+    res.end()
+    return
+  }
+
   const [upstreamHost, upstreamPort] = route.upstream.split(':')
   const targetPort = Number(upstreamPort)
 
@@ -234,6 +241,7 @@ async function handleUpgrade(
   const route = await resolveRoute(ctx, host).catch(() => undefined)
   if (route === undefined) return refuse('503 Service Unavailable')
   if (!route) return refuse('404 Not Found')
+  if (route.redirect) return refuse('400 Use primary hostname')
   if (ctx.tunnels?.has(route.nodeId) && !ctx.tunnels.supportsStreams(route.nodeId)) {
     log?.warn({ host, nodeId: route.nodeId }, 'WebSocket refused: this node needs a newer agent')
     return refuse('501 Not Implemented')
