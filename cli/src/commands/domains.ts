@@ -19,7 +19,7 @@ const list = async (service: Service) => (await request<DomainList>('GET', `/ser
 export const domainsCommand = {
   async run(args: string[], flags: Flags) {
     const [verb, name, host] = args
-    if (!verb || !['add', 'check', 'primary', 'rm', 'retry', 'cert', 'redirect'].includes(verb)) {
+    if (!verb || !['add', 'check', 'primary', 'rm', 'transfer', 'retry', 'cert', 'redirect'].includes(verb)) {
       const fleetId = await requireFleet(typeof flags.fleet === 'string' ? flags.fleet : undefined)
       const { body } = await request<{ services: Service[] }>('GET', `/fleets/${fleetId}/services`)
       const matches = verb ? body.services.filter((s) => s.name === verb || s.id === verb) : body.services
@@ -67,6 +67,15 @@ export const domainsCommand = {
     }
     if (found.length !== 1) throw new CliError(`Use fleet domains ${verb} <service> <host>`, EXIT.usage)
     const domain = found[0]!
+    if (verb === 'transfer') {
+      if (!args[3]) throw new CliError('Use fleet domains transfer <service> <host> <destination-service>', EXIT.usage)
+      const destination = await selected(args[3], flags)
+      const { body } = await request('POST', `${path}/${domain.id}/transfer`, {
+        body: { destinationId: destination.id, confirmHost: domain.host },
+      })
+      console.log(flags.json ? JSON.stringify(body) : `${domain.host} moved to ${destination.name}`)
+      return
+    }
     if (verb === 'cert') {
       const result = { host: domain.host, verifiedAt: domain.tlsVerifiedAt ?? null, expiresAt: domain.certificateExpiresAt ?? null,
         state: domain.provisioning?.state ?? domain.status, error: domain.provisioning?.lastError ?? null }

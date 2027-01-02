@@ -1,8 +1,8 @@
 import { readTraffic } from '../ingress/traffic.js'
-import { and, eq, isNotNull, or } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, or } from 'drizzle-orm'
 import { z } from 'zod'
 import type { FastifyInstance } from 'fastify'
-import { services, serviceDomains, domainDnsConfigs } from '../db/schema.js'
+import { services, serviceDomains, domainDnsConfigs, deployments, nodes } from '../db/schema.js'
 import { domainDns, domainKind, inspectDomainTls, newDomainChallenge, normalizeDomain } from '../ingress/domains.js'
 import { provisioningStages, removeManagedRecords } from '../dns/provision.js'
 import { resolvePublicAddresses } from '../dns/lookup.js'
@@ -86,6 +86,9 @@ export async function domainRoutes(app: FastifyInstance) {
     let row
     try {
       row = await db.transaction(async (tx) => {
+        await tx.select({ id: services.id }).from(services).where(eq(services.id, service.id)).for('update')
+        const attached = await tx.select({ id: serviceDomains.id }).from(serviceDomains).where(eq(serviceDomains.serviceId, service.id))
+        if (attached.length >= 10) throw ApiError.conflict('domain_limit', 'A service can have up to 10 additional domains')
         const [created] = await tx.insert(serviceDomains).values({ serviceId: service.id, host, kind,
           source: 'api', challenge, verifiedAt: kind === 'managed_alias' ? new Date() : null }).returning()
         if (kind === 'custom') await tx.insert(domainDnsConfigs).values({
@@ -143,6 +146,44 @@ export async function domainRoutes(app: FastifyInstance) {
         tlsVerifiedAt: tls ? new Date() : null },
       ownership: dns.ownership, routing: dns.routing, tls, observedA: dns.actualA, observedAAAA: dns.actualAAAA, targetA: dns.targetA,
       status: !dns.ownership ? 'waiting_for_ownership' : !dns.routing ? 'waiting_for_routing' : !tls ? 'securing_https' : 'https_verified' }
+  })
+
+  app.post('/services/:serviceId/domains/:domainId/transfer', { preHandler: requireServicePermission('service.update') }, async req => {
+    const { serviceId, domainId } = idParams.parse(req.params)
+    const { service, orgId } = await loadService(app, { serviceId })
+    const input = z.object({ destinationId: z.string().uuid(), confirmHost: z.string() }).safeParse(req.body)
+    if (!input.success || input.data.destinationId === serviceId)
+      throw ApiError.badRequest('invalid_destination', 'Choose another service and confirm the hostname')
+    const { destinationId, confirmHost } = input.data
+    await db.transaction(async tx => {
+      // The update permission is fleet-scoped. Never accept an ID from another fleet.
+      const locked = await tx.select().from(services).where(and(eq(services.fleetId, service.fleetId),
+        inArray(services.id, [serviceId, destinationId]))).orderBy(services.id).for('update')
+      const destination = locked.find(s => s.id === destinationId)
+      const source = locked.find(s => s.id === serviceId)
+      if (!source || !destination || destination.internal || !destination.hostname) throw ApiError.notFound('Public service')
+      const [domain] = await tx.select().from(serviceDomains)
+        .where(and(eq(serviceDomains.id, domainId), eq(serviceDomains.serviceId, serviceId))).for('update')
+      if (!domain || domain.host !== confirmHost) throw ApiError.conflict('domain_changed', 'Refresh the source domain before transferring')
+      if (domain.source !== 'api' || source.domain === domain.host || domain.redirectCode || !domain.verifiedAt ||
+          (domain.kind === 'custom' && !domain.tlsVerifiedAt))
+        throw ApiError.conflict('domain_not_ready', 'Transfer a verified, non-primary API domain with redirects off')
+      const [config] = await tx.select().from(domainDnsConfigs).where(eq(domainDnsConfigs.domainId, domainId)).for('update')
+      if (config && (config.connectionId || config.state !== 'ACTIVE'))
+        throw ApiError.conflict('dns_managed', 'Only active manual domains can move between services')
+      const aliases = await tx.select({ id: serviceDomains.id }).from(serviceDomains).where(eq(serviceDomains.serviceId, destinationId))
+      if (aliases.length >= 10) throw ApiError.conflict('domain_limit', 'The destination has reached its domain limit')
+      const [ready] = await tx.select({ id: deployments.id }).from(deployments).innerJoin(nodes, eq(nodes.id, deployments.nodeId))
+        .where(and(eq(deployments.serviceId, destinationId), eq(deployments.status, 'running'),
+          isNotNull(deployments.hostPort), eq(nodes.status, 'online'), isNotNull(nodes.advertiseAddr))).limit(1)
+      if (!ready) throw ApiError.conflict('destination_unavailable', 'Deploy a healthy public replica first')
+      await tx.update(serviceDomains).set({ serviceId: destinationId }).where(eq(serviceDomains.id, domainId))
+      await tx.update(domainDnsConfigs).set({ serviceId: destinationId }).where(eq(domainDnsConfigs.domainId, domainId))
+      await recordAudit(tx, { orgId, actorUserId: req.userId, action: 'service.domain_transfer',
+        targetType: 'service', targetId: destinationId, metadata: { host: domain.host, serviceId, destinationId } })
+    })
+    await invalidateRouteHosts(app.ctx, [confirmHost])
+    return { host: confirmHost, destinationId }
   })
 
   app.post('/services/:serviceId/domains/:domainId/redirect', { preHandler: requireServicePermission('service.update') }, async (req) => {
@@ -213,8 +254,9 @@ export async function domainRoutes(app: FastifyInstance) {
     const body = z.object({ removeDns: z.boolean().optional() }).safeParse(req.body ?? {})
     const removedRecords = body.success && body.data.removeDns ? await removeManagedRecords(app.ctx, domain.id, req.userId) : 0
     await db.transaction(async (tx) => {
-      if (service.domain === domain.host) await tx.update(services).set({ domain: null }).where(eq(services.id, service.id))
-      await tx.delete(serviceDomains).where(eq(serviceDomains.id, domain.id))
+      await tx.update(services).set({ domain: null }).where(and(eq(services.id, service.id), eq(services.domain, domain.host)))
+      const removed = await tx.delete(serviceDomains).where(and(eq(serviceDomains.id, domain.id), eq(serviceDomains.serviceId, service.id))).returning()
+      if (!removed.length) throw ApiError.conflict('domain_changed', 'The domain has already moved or been removed')
       await recordAudit(tx, { orgId, actorUserId: req.userId, action: 'service.domain_removed',
         targetType: 'service', targetId: service.id, metadata: { host: domain.host, removedRecords } })
     })
