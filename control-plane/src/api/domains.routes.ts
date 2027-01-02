@@ -73,6 +73,10 @@ export async function domainRoutes(app: FastifyInstance) {
       row = await db.transaction(async (tx) => {
         const [created] = await tx.insert(serviceDomains).values({ serviceId: service.id, host, kind,
           source: 'api', challenge, verifiedAt: kind === 'managed_alias' ? new Date() : null }).returning()
+        if (kind === 'custom') await tx.insert(domainDnsConfigs).values({
+          domainId: created!.id, serviceId: service.id, orgId: req.orgId!, hostname: host,
+          state: 'VERIFYING_OWNERSHIP', nextRetryAt: new Date(Date.now() + 30_000),
+        })
         await recordAudit(tx, { orgId: req.orgId!, actorUserId: req.userId, action: 'service.domain_added',
           targetType: 'service', targetId: service.id, metadata: { host, kind } })
         return created!
@@ -115,11 +119,12 @@ export async function domainRoutes(app: FastifyInstance) {
     }
     // Caddy's ask endpoint must see verifiedAt before this handshake, or the
     // very first check could never obtain the certificate it is checking.
-    const tls = dns.ownership && dns.routing && dns.targetA.length > 0
-      ? (await inspectDomainTls(domain.host, dns.targetA[0]!)).ok : false
-    if (tls !== Boolean(domain.tlsVerifiedAt))
-      await db.update(serviceDomains).set({ tlsVerifiedAt: tls ? new Date() : null }).where(eq(serviceDomains.id, domain.id))
-    return { domain: { ...domain, verifiedAt: dns.ownership ? domain.verifiedAt ?? new Date() : null,
+    const inspection = dns.ownership && dns.routing && dns.targetA.length > 0
+      ? await inspectDomainTls(domain.host, dns.targetA[0]!) : null
+    const tls = inspection?.ok ?? false
+    if (tls || domain.tlsVerifiedAt)
+      await db.update(serviceDomains).set({ certificateExpiresAt: inspection?.expiresAt ?? null, tlsVerifiedAt: tls ? new Date() : null }).where(eq(serviceDomains.id, domain.id))
+    return { domain: { ...domain, certificateExpiresAt: inspection?.expiresAt ?? null, verifiedAt: dns.ownership ? domain.verifiedAt ?? new Date() : null,
         tlsVerifiedAt: tls ? new Date() : null },
       ownership: dns.ownership, routing: dns.routing, tls, observedA: dns.actualA, observedAAAA: dns.actualAAAA, targetA: dns.targetA,
       status: !dns.ownership ? 'waiting_for_ownership' : !dns.routing ? 'waiting_for_routing' : !tls ? 'securing_https' : 'https_verified' }

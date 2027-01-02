@@ -512,6 +512,8 @@ export const serviceDomains = pgTable('service_domains', {
   source: text('source').notNull(), // api | manifest | legacy
   challenge: text('challenge'),
   verifiedAt: timestamp('verified_at', { withTimezone: true }),
+  redirectCode: integer('redirect_code'),
+  certificateExpiresAt: timestamp('certificate_expires_at', { withTimezone: true }),
   tlsVerifiedAt: timestamp('tls_verified_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [

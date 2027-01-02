@@ -48,7 +48,7 @@ export function provisioningStages(input: {
   const ownership = input.ownershipVerified || Boolean(input.verifiedAt)
   const routing = Boolean(input.verifiedAt) || ['CONFIGURING_INGRESS', 'PROVISIONING_TLS', 'ACTIVE'].includes(input.state)
   const ingress = routing
-  const https = Boolean(input.tlsVerifiedAt) || input.state === 'ACTIVE' || input.tlsStatus === 'active'
+  const https = input.state !== 'DEGRADED' && Boolean(input.tlsVerifiedAt)
   const tlsStarted = https || input.state === 'PROVISIONING_TLS' || input.tlsStatus === 'pending' || input.tlsStatus === 'blocked'
   const flags = [
     { id: 'cloudflare' as const, label: 'Cloudflare connected', done: Boolean(input.connectionId) },
@@ -59,8 +59,9 @@ export function provisioningStages(input: {
     { id: 'tls' as const, label: 'SSL certificate provisioning', done: https, currentHint: tlsStarted && !https },
     { id: 'https' as const, label: 'HTTPS active', done: https },
   ]
-  const currentId = flags.find((stage) => !stage.done)?.id
-  return flags.map((stage) => ({
+  const stages = input.connectionId || input.state === 'AWAITING_AUTHORIZATION' ? flags : flags.slice(2)
+  const currentId = stages.find((stage) => !stage.done)?.id
+  return stages.map((stage) => ({
     id: stage.id,
     label: stage.label,
     done: stage.done,
@@ -295,7 +296,7 @@ export async function advanceProvisioning(ctx: AppContext, configId: string): Pr
       })
       return
     }
-    await ctx.db.update(serviceDomains).set({ tlsVerifiedAt: new Date() }).where(eq(serviceDomains.id, domain.id))
+    await ctx.db.update(serviceDomains).set({ tlsVerifiedAt: new Date(), certificateExpiresAt: tls.expiresAt ?? null }).where(eq(serviceDomains.id, domain.id))
     await setState(ctx, config.id, {
       state: 'ACTIVE', tlsStatus: 'active', lastError: null, lastVerifiedAt: new Date(), retryCount: 0, nextRetryAt: new Date(Date.now() + 60 * 60_000),
     })
@@ -324,14 +325,14 @@ export async function recheckActiveDomain(ctx: AppContext, configId: string): Pr
   const [domain] = await ctx.db.select().from(serviceDomains).where(eq(serviceDomains.id, config.domainId)).limit(1)
   if (!domain) return
   const dns = await domainDns(domain.host, domain.challenge, ingressTarget(ctx.config.INGRESS_ZONE))
-  const tls = dns.ownership && dns.routing && dns.targetA[0] ? (await inspectDomainTls(domain.host, dns.targetA[0])).ok : false
-  if (dns.ownership && dns.routing && tls) {
-    await ctx.db.update(serviceDomains).set({ verifiedAt: domain.verifiedAt ?? new Date(), tlsVerifiedAt: new Date() }).where(eq(serviceDomains.id, domain.id))
+  const tls = dns.ownership && dns.routing && dns.targetA[0] ? await inspectDomainTls(domain.host, dns.targetA[0]) : null
+  if (tls?.ok) {
+    await ctx.db.update(serviceDomains).set({ verifiedAt: domain.verifiedAt ?? new Date(), tlsVerifiedAt: new Date(), certificateExpiresAt: tls.expiresAt ?? null }).where(eq(serviceDomains.id, domain.id))
     await setState(ctx, config.id, { state: 'ACTIVE', lastVerifiedAt: new Date(), lastError: null, tlsStatus: 'active', nextRetryAt: new Date(Date.now() + 60 * 60_000) })
     return
   }
   await setState(ctx, config.id, {
-    state: 'DEGRADED',
+    state: 'DEGRADED', tlsStatus: 'unverified', ownershipVerified: dns.ownership,
     lastError: !dns.ownership ? 'Ownership TXT is missing' : !dns.routing ? 'Routing records no longer point at Fleet' : 'HTTPS check failed',
     lastVerifiedAt: new Date(),
     nextRetryAt: new Date(Date.now() + 5 * 60_000),

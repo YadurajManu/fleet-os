@@ -202,7 +202,7 @@ export async function domainDns(
   return { ownership, routing, actualA, actualAAAA, targetA, actualTxt, cnameChain, publication, recursive, detail }
 }
 
-export type TlsInspect = { ok: boolean; error: string | null }
+export type TlsInspect = { expiresAt?: Date; ok: boolean; error: string | null }
 
 /** Verify the public ingress presents a trusted certificate for this exact name. */
 export async function inspectDomainTls(host: string, targetAddress: string, timeoutMs = 45_000): Promise<TlsInspect> {
@@ -210,15 +210,19 @@ export async function inspectDomainTls(host: string, targetAddress: string, time
   return new Promise((resolve) => {
     const socket = connect({ host: targetAddress, port: 443, servername: host, rejectUnauthorized: true, timeout: timeoutMs })
     let settled = false
-    const done = (ok: boolean, error: string | null) => {
+    const done = (ok: boolean, error: string | null, expiresAt?: Date) => {
       if (settled) return
       settled = true
       socket.destroy()
-      resolve({ ok, error })
+      resolve({ ok, error, ...(expiresAt ? { expiresAt } : {}) })
     }
     socket.once('secureConnect', () => {
       if (!socket.authorized) done(false, socket.authorizationError ? String(socket.authorizationError) : 'Certificate is not trusted for this hostname')
-      else done(true, null)
+      else {
+        const expiry = Date.parse(socket.getPeerCertificate().valid_to)
+        if (!Number.isFinite(expiry) || expiry <= Date.now()) done(false, 'Invalid or expired certificate')
+        else done(true, null, new Date(expiry))
+      }
     })
     socket.once('error', (error) => done(false, error.message))
     socket.once('timeout', () => done(false, 'TLS handshake timed out while waiting for the certificate'))

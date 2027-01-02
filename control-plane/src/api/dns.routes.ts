@@ -371,7 +371,10 @@ export async function dnsRoutes(app: FastifyInstance) {
   app.post('/domains/:id/retry', { preHandler: requireDomainPermission('service.update') }, async (req) => {
     const domainId = (req.params as { id: string }).id
     const [configRow] = await db.select().from(domainDnsConfigs).where(eq(domainDnsConfigs.domainId, domainId)).limit(1)
-    const nextState = configRow?.managedRecords.length ? 'VERIFYING_OWNERSHIP' : (configRow?.connectionId ? 'CONFIGURING_DNS' : 'VERIFYING_OWNERSHIP')
+    if (!configRow) throw ApiError.unprocessable('missing_config', 'Run Check DNS for this legacy domain')
+    if (['AWAITING_CONFIRMATION', 'AUTHORIZED', 'AWAITING_AUTHORIZATION'].includes(configRow.state))
+      throw ApiError.conflict('confirmation_needed', 'Finish authorization and review the DNS preview first')
+    const nextState = 'VERIFYING_OWNERSHIP'
     await db.update(domainDnsConfigs).set({
       state: nextState, retryCount: 0, nextRetryAt: new Date(), lastError: null, updatedAt: new Date(),
     }).where(eq(domainDnsConfigs.domainId, domainId))
@@ -414,9 +417,12 @@ export async function dnsRoutes(app: FastifyInstance) {
     if (!existing) {
       await db.insert(domainDnsConfigs).values({
         domainId: domain.id, serviceId: service.id, orgId, hostname: domain.host,
-        state: detected.provider === 'cloudflare' ? 'AWAITING_AUTHORIZATION' : 'PENDING',
+        state: 'VERIFYING_OWNERSHIP',
         detectedProvider: detected.provider,
       })
+    } else {
+      await db.update(domainDnsConfigs).set({ detectedProvider: detected.provider })
+        .where(eq(domainDnsConfigs.id, existing.id))
     }
     return { detected, oauthConfigured: cloudflareOAuthConfigured(config) }
   })
