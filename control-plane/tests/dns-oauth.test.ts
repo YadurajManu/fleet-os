@@ -141,3 +141,20 @@ test('record replacement confirmation is scoped to the exact preview and connect
   existing[0]!.content = '192.0.2.2'
   assert.notEqual(previewRevision(plan), revision)
 })
+
+test('Cloudflare conflicts are replaced in a single batch without standalone deletes', async () => {
+  const record = { type: 'A', name: 'example.com', content: '192.0.2.1', proxied: false } as const
+  const methods: string[] = []
+  const provider = createCloudflareProvider('test', async (url, init) => {
+    methods.push(init!.method!)
+    assert.match(String(url), /zones\/zone\/dns_records\/batch$/)
+    assert.deepEqual(JSON.parse(String(init!.body)), { deletes: [{ id: 'old' }], posts: [{ ...record, ttl: 1 }] })
+    if (methods.length === 1) return Response.json({ success: false }, { status: 400 })
+    return Response.json({ success: true, result: { posts: [{ ...record, id: 'new' }] } })
+  })
+  await assert.rejects(provider.applyBatch('zone', ['old'], []), /without new/)
+  await assert.rejects(provider.applyBatch('zone', ['old'], [record]), /400/)
+  const created = await provider.applyBatch('zone', ['old', 'old'], [record])
+  assert.equal(created[0]?.id, 'new')
+  assert.deepEqual(methods, ['POST', 'POST'])
+})

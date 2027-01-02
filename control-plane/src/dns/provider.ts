@@ -27,6 +27,7 @@ export type DnsProvider = {
   listZones(): Promise<DnsZone[]>
   findZonesForHost(host: string): Promise<DnsZone[]>
   listRecords(zoneId: string, name?: string): Promise<DnsRecord[]>
+  applyBatch(zoneId: string, deleteIds: string[], posts: DesiredRecord[]): Promise<DnsRecord[]>
   createRecord(zoneId: string, record: DesiredRecord): Promise<DnsRecord>
   updateRecord(zoneId: string, recordId: string, record: DesiredRecord): Promise<DnsRecord>
   deleteRecord(zoneId: string, recordId: string): Promise<void>

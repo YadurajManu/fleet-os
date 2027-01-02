@@ -17,6 +17,7 @@ export class CloudflareApiError extends Error {
 
 async function cfFetch<T>(token: string, path: string, init: RequestInit, fetchImpl: typeof fetch): Promise<T> {
   const response = await fetchImpl(`${API}${path}`, {
+    signal: AbortSignal.timeout(12_000),
     ...init,
     headers: {
       authorization: `Bearer ${token}`,
@@ -92,6 +93,20 @@ export function createCloudflareProvider(token: string, fetchImpl: typeof fetch 
         token, `/zones/${zoneId}/dns_records${query}`, { method: 'GET' }, fetchImpl,
       )
       return (result ?? []).map(recordFrom)
+    },
+    async applyBatch(zoneId, deleteIds, records) {
+      if (!records.length) {
+        if (deleteIds.length) throw new Error('Refusing a replacement without new DNS records')
+        return []
+      }
+      const deletes = [...new Set(deleteIds)].map(id => ({ id }))
+      const posts = records.map(record => ({ ...record, ttl: 1 }))
+      const result = await cfFetch<{ posts: DnsRecord[] }>(token, `/zones/${zoneId}/dns_records/batch`, {
+        method: 'POST', body: JSON.stringify({ deletes, posts }),
+      }, fetchImpl)
+      if (!Array.isArray(result?.posts) || result.posts.length !== posts.length || result.posts.some(r => !r.id))
+        throw new Error('Incomplete Cloudflare response. Refresh the preview before retrying.')
+      return result.posts.map(recordFrom)
     },
     async createRecord(zoneId: string, record: DesiredRecord) {
       const result = await cfFetch<{ id: string; type: string; name: string; content: string; proxied?: boolean; ttl?: number }>(

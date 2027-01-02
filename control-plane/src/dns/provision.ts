@@ -174,31 +174,31 @@ export async function applyDnsPreview(ctx: AppContext, opts: {
   await setState(ctx, config.id, { state: 'CONFIGURING_DNS', zoneId: built.zoneId, zoneName: built.zoneName, lastError: null })
   const managed: Array<{ id: string; type: string; name: string; content: string }> = []
 
-  for (const change of built.preview.changes) {
-    if (change.action === 'keep') {
-      // Never adopt matching DNS records that were created outside Fleet.
-      for (const record of change.existing) {
-        const owned = config.managedRecords.find(item => item.id === record.id && item.content === record.content)
-        if (owned) managed.push(owned)
-      }
-      continue
+  const removals = new Map(built.preview.conflicts.flatMap(change => change.existing.map(r => [r.id, r] as const)))
+  const posts = built.preview.changes.filter(change => change.action !== 'keep').map(change => change.desired)
+  for (const change of built.preview.changes.filter(change => change.action === 'keep')) {
+    for (const record of change.existing) {
+      if (removals.has(record.id)) throw new Error('Overlapping DNS changes. Review the zone before retrying.')
+      const owned = config.managedRecords.find(item => item.id === record.id && item.content === record.content)
+      if (owned) managed.push(owned)
     }
-    if (change.action === 'conflict') {
-      for (const record of change.existing) {
-        await provider.deleteRecord(built.zoneId, record.id)
-        await ctx.db.insert(dnsChangeAudits).values({
-          orgId: config.orgId, actorUserId: opts.actorUserId, domainId: opts.domainId, connectionId: built.connectionId,
-          hostname: config.hostname, operation: 'delete', providerRecordId: record.id,
-          previous: record, next: null, result: 'replaced_conflict',
-        })
-      }
-    }
-    const created = await provider.createRecord(built.zoneId, change.desired)
+  }
+  // The provider commits the whole set or rejects it. Never delete first and
+  // leave a live hostname empty if creating its replacement fails.
+  const createdRecords = await provider.applyBatch(built.zoneId, [...removals.keys()], posts)
+  const audit = {
+    orgId: config.orgId, actorUserId: opts.actorUserId, domainId: opts.domainId,
+    connectionId: built.connectionId, hostname: config.hostname,
+  }
+  for (const record of removals.values()) {
+    await ctx.db.insert(dnsChangeAudits).values({
+      ...audit, operation: 'delete', providerRecordId: record.id, previous: record, next: null, result: 'replaced_conflict',
+    })
+  }
+  for (const created of createdRecords) {
     managed.push({ id: created.id, type: created.type, name: created.name, content: created.content })
     await ctx.db.insert(dnsChangeAudits).values({
-      orgId: config.orgId, actorUserId: opts.actorUserId, domainId: opts.domainId, connectionId: built.connectionId,
-      hostname: config.hostname, operation: 'create', providerRecordId: created.id,
-      previous: null, next: created, result: 'ok',
+      ...audit, operation: 'create', providerRecordId: created.id, previous: null, next: created, result: 'ok',
     })
   }
 
