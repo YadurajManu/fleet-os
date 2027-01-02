@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { createSocket } from 'node:dgram'
-import { connect as connectTcp } from 'node:net'
+import { connect as connectTcp, BlockList, isIPv4 } from 'node:net'
 
 /** Public recursive resolvers used only for custom-domain verification. */
 export const PUBLIC_RESOLVERS = ['1.1.1.1', '1.0.0.1', '8.8.8.8', '8.8.4.4'] as const
@@ -151,17 +151,38 @@ export function parseDnsResponse(buf: Buffer, server: string): DnsResult {
   }
 }
 
-function withTimeout<T>(work: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs)
-    work.then((value) => { clearTimeout(timer); resolve(value) }, (error) => { clearTimeout(timer); reject(error) })
-  })
+const reserved = new BlockList()
+for (const cidr of [
+  '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+  '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16',
+  '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/3',
+]) {
+  const [ip, prefix] = cidr.split('/')
+  reserved.addSubnet(ip!, Number(prefix))
+}
+
+export function publicIPv4(ip: string): boolean {
+  return isIPv4(ip) && !reserved.check(ip)
+}
+
+export function validateReply(reply: Buffer, packet: Buffer, recursive: boolean): void {
+  if (reply.length < packet.length || reply.readUInt16BE(0) !== packet.readUInt16BE(0)
+    || (reply.readUInt16BE(2) & 0xf800) !== 0x8000 || reply.readUInt16BE(4) !== 1
+    || !reply.subarray(12, packet.length).equals(packet.subarray(12))) {
+    throw new Error('DNS reply does not match the question')
+  }
+  if (!recursive && !(reply.readUInt16BE(2) & 0x0400)) throw new Error('Expected authoritative DNS reply')
 }
 
 function queryUdp(server: string, packet: Buffer, timeoutMs: number): Promise<Buffer> {
-  return withTimeout(new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const socket = createSocket('udp4')
+    const timer = setTimeout(() => finish(new Error('DNS query timed out')), timeoutMs)
+    let closed = false
     const finish = (error?: Error, response?: Buffer) => {
+      if (closed) return
+      closed = true
+      clearTimeout(timer)
       socket.removeAllListeners()
       socket.close()
       if (error) reject(error)
@@ -169,22 +190,29 @@ function queryUdp(server: string, packet: Buffer, timeoutMs: number): Promise<Bu
     }
     socket.once('error', (error) => finish(error))
     socket.once('message', (message) => finish(undefined, message))
-    socket.send(packet, 53, server, (error) => { if (error) finish(error) })
-  }), timeoutMs, `UDP DNS ${server}`)
+    socket.connect(53, server, () => {
+      if (!closed) socket.send(packet, (error) => { if (error) finish(error) })
+    })
+  })
 }
 
 function queryTcp(server: string, packet: Buffer, timeoutMs: number): Promise<Buffer> {
-  return withTimeout(new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const socket = connectTcp({ host: server, port: 53 })
     const chunks: Buffer[] = []
     let needed = 0
+    const timer = setTimeout(() => finish(new Error('DNS query timed out')), timeoutMs)
+    let closed = false
     const finish = (error?: Error, response?: Buffer) => {
+      if (closed) return
+      closed = true
+      clearTimeout(timer)
       socket.removeAllListeners()
       socket.destroy()
       if (error) reject(error)
       else resolve(response!)
     }
-    socket.setTimeout(timeoutMs, () => finish(new Error(`TCP DNS ${server} timed out`)))
+
     socket.once('error', (error) => finish(error))
     socket.once('connect', () => {
       const framed = Buffer.alloc(2 + packet.length)
@@ -201,7 +229,7 @@ function queryTcp(server: string, packet: Buffer, timeoutMs: number): Promise<Bu
     socket.once('end', () => {
       if (!needed) finish(new Error(`TCP DNS ${server} closed early`))
     })
-  }), timeoutMs + 250, `TCP DNS ${server}`)
+  })
 }
 
 export async function queryNameserver(
@@ -211,18 +239,35 @@ export async function queryNameserver(
   recursive: boolean,
   timeoutMs = DNS_TIMEOUT_MS,
 ): Promise<DnsResult> {
+  if (!publicIPv4(server)) throw new Error('DNS server must be a public IPv4 address')
+  const parse = (reply: Buffer) => {
+    validateReply(reply, packet, recursive)
+    return parseDnsResponse(reply, server)
+  }
   const packet = encodeQuery(name, type, recursive)
   try {
-    const udp = parseDnsResponse(await queryUdp(server, packet, timeoutMs), server)
+    const udp = parse(await queryUdp(server, packet, timeoutMs))
     if (!udp.truncated) return udp
   } catch {
     /* fall through to TCP */
   }
-  return parseDnsResponse(await queryTcp(server, packet, timeoutMs + 1000), server)
+  const tcp = parse(await queryTcp(server, packet, timeoutMs + 1000))
+  if (tcp.truncated) throw new Error('Incomplete DNS reply')
+  return tcp
 }
 
-function values(result: DnsResult, type: DnsType): string[] {
-  return result.answers.filter((answer) => answer.type === type).map((answer) => answer.data)
+function values(result: DnsResult, type: DnsType, name: string): string[] {
+  if (result.rcode !== 0) throw new Error('DNS query failed with code ' + result.rcode)
+  let owner = name.toLowerCase().replace(/\.$/, '')
+  if (type === 'A' || type === 'AAAA') {
+    for (let hop = 0; hop <= MAX_CNAME_HOPS; hop++) {
+      const aliases = result.answers.filter(r => r.name === owner && r.type === 'CNAME')
+      if (!aliases.length) break
+      if (aliases.length !== 1 || hop === MAX_CNAME_HOPS) throw new Error('Invalid DNS alias chain')
+      owner = aliases[0]!.data
+    }
+  }
+  return result.answers.filter((answer) => answer.name === owner && answer.type === type).map((answer) => answer.data)
 }
 
 export async function lookupPublic(
@@ -242,7 +287,7 @@ export async function lookupPublic(
         nxdomainVotes++
         continue
       }
-      const found = values(result, type)
+      const found = values(result, type, name)
       if (found.length) {
         success = found
         break
@@ -306,7 +351,7 @@ export async function lookupAuthoritative(
     try {
       const result = await query(name, type, server, false)
       if (result.nxdomain) return { values: [], nxdomain: true, servers: [server], zone: auth.zone, errors }
-      const found = values(result, type)
+      const found = values(result, type, name)
       // Authoritative answers may return a CNAME when we asked for A/AAAA/TXT.
       if (found.length || result.answers.some((answer) => answer.type === 'CNAME') || result.rcode === 0) {
         return { values: found, nxdomain: false, servers: [server], zone: auth.zone, errors }
@@ -335,6 +380,7 @@ export async function followCnameChain(host: string, lookup: ChainLookup): Promi
   let current = host.toLowerCase()
   for (let hop = 0; hop < MAX_CNAME_HOPS; hop++) {
     const cname = await lookup.cname(current)
+    if (new Set(cname.values).size > 1) throw new Error('Conflicting CNAME records')
     if (cname.values.length) {
       const next = cname.values[0]!.replace(/\.$/, '').toLowerCase()
       if (chain.includes(next)) return { chain: [...chain, next], final: next, a: [], aaaa: [], cycle: true, nxdomain: false }

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { domainToASCII } from 'node:url'
 import { connect } from 'node:tls'
 import {
-  followCnameChain, lookupAuthoritative, lookupPublic, queryNameserver, resolvePublicAddresses,
+  publicIPv4, followCnameChain, lookupAuthoritative, lookupPublic, queryNameserver, resolvePublicAddresses,
   type LookupFn,
 } from '../dns/lookup.js'
 
@@ -88,7 +88,8 @@ async function observeChain(host: string, query: LookupFn, source: 'authoritativ
     async cname(name) {
       if (source === 'authoritative') {
         const found = await lookupAuthoritative(name, 'CNAME', query)
-        if (found.values.length || found.nxdomain || found.zone) return { values: found.values, nxdomain: found.nxdomain }
+        if (!found.servers.length) throw new Error('No authoritative CNAME response')
+        return { values: found.values, nxdomain: found.nxdomain }
       }
       const found = await lookupPublic(name, 'CNAME', query)
       return { values: found.values, nxdomain: found.nxdomain }
@@ -99,9 +100,8 @@ async function observeChain(host: string, query: LookupFn, source: 'authoritativ
           lookupAuthoritative(name, 'A', query),
           lookupAuthoritative(name, 'AAAA', query),
         ])
-        if (a.zone || a.values.length || aaaa.values.length) {
-          return { a: a.values, aaaa: aaaa.values, nxdomain: a.nxdomain && aaaa.nxdomain }
-        }
+        if (!a.servers.length || !aaaa.servers.length) throw new Error('Incomplete authoritative address response')
+        return { a: a.values, aaaa: aaaa.values, nxdomain: a.nxdomain && aaaa.nxdomain }
       }
       const [a, aaaa] = await Promise.all([
         lookupPublic(name, 'A', query),
@@ -133,11 +133,8 @@ export async function domainDns(
   if (challenge) {
     const txt = await observeTxt(`_fleet-challenge.${host}`, query)
     actualTxt = txt.authoritative.values.length ? txt.authoritative.values : txt.recursive.values
-    const authoritativeMatch = txt.authoritative.values.includes(challenge)
-    const recursiveMatch = txt.recursive.values.includes(challenge)
-    // Ownership stays strict: an authoritative mismatch wins over a recursive hit.
-    if (txt.authoritative.values.length) ownership = authoritativeMatch
-    else if (!txt.authoritative.nxdomain) ownership = recursiveMatch
+    // Cached recursive TXT data is diagnostic only.
+    ownership = txt.authoritative.values.includes(challenge)
     if (!ownership) {
       detail = txt.authoritative.nxdomain || (!txt.authoritative.values.length && txt.recursive.nxdomain)
         ? 'Authoritative DNS has not published the ownership TXT record yet'
@@ -202,11 +199,6 @@ export async function domainDns(
   // Reliable routing evidence is authoritative publication that matches ingress.
   // Recursive lag is reported, but it does not override a correct authoritative answer.
   if (publication !== 'published') routing = false
-  if (publication === 'unknown' && recursive === 'propagated' && routingMatches(actualA, actualAAAA, targetA)) {
-    routing = true
-    if (ownership) detail = 'Authoritative nameservers were unreachable; public resolvers already show the Fleet ingress'
-  }
-
   return { ownership, routing, actualA, actualAAAA, targetA, actualTxt, cnameChain, publication, recursive, detail }
 }
 
@@ -214,6 +206,7 @@ export type TlsInspect = { ok: boolean; error: string | null }
 
 /** Verify the public ingress presents a trusted certificate for this exact name. */
 export async function inspectDomainTls(host: string, targetAddress: string, timeoutMs = 45_000): Promise<TlsInspect> {
+  if (!publicIPv4(targetAddress)) return { ok: false, error: 'Expected a public ingress IPv4 address' }
   return new Promise((resolve) => {
     const socket = connect({ host: targetAddress, port: 443, servername: host, rejectUnauthorized: true, timeout: timeoutMs })
     let settled = false

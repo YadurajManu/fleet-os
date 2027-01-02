@@ -103,3 +103,36 @@ test('dashboard stages follow backend provisioning state rather than a timer', (
   assert.equal(stages.find((stage) => stage.id === 'tls')?.current, true)
   assert.equal(stages.find((stage) => stage.id === 'https')?.done, false)
 })
+
+test('cached or unrelated TXT records cannot prove ownership', async () => {
+  const base = universe()
+  const query: LookupFn = async (name, type, server, recursive) =>
+    type === 'TXT' && !recursive
+      ? ok(server, [answer('other.example.com', 'TXT', 'fleet-verification=abc')])
+      : base(name, type, server, recursive)
+  const result = await domainDns('excel.yaduraj.me', 'fleet-verification=abc', 'fleetregistry.example.com', query)
+  assert.equal(result.ownership, false)
+})
+
+test('DNS and TLS probes reject non-public destinations before connecting', async () => {
+  const { queryNameserver } = await import('../src/dns/lookup.js')
+  for (const ip of ['127.0.0.1', '169.254.169.254', '172.16.0.1', '10.0.0.1', '::1', 'localhost']) {
+    await assert.rejects(queryNameserver('example.com', 'A', ip, false), /public IPv4/)
+    assert.match((await inspectDomainTls('example.com', ip)).error!, /public ingress/)
+  }
+})
+
+test('replies must match transaction, question and authority', async () => {
+  const { validateReply } = await import('../src/dns/lookup.js')
+  const packet = Buffer.from('12340000000100000000000003666f6f0000010001', 'hex')
+  const reply = Buffer.from(packet)
+  reply.writeUInt16BE(0x8000, 2)
+  assert.throws(() => validateReply(reply, packet, false), /authoritative/)
+  reply.writeUInt16BE(0x8400, 2)
+  validateReply(reply, packet, false)
+  for (const offset of [0, 13, 18]) {
+    const bad = Buffer.from(reply)
+    bad[offset] = 0xff
+    assert.throws(() => validateReply(bad, packet, false), /question/)
+  }
+})
