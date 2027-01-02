@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { and, eq, lte, or, isNull } from 'drizzle-orm'
 import type { AppContext } from '../api/context.js'
 import { dnsChangeAudits, dnsConnections, domainDnsConfigs, serviceDomains } from '../db/schema.js'
@@ -72,30 +73,35 @@ export function ingressTarget(zone: string): string {
 }
 
 export async function connectionToken(ctx: AppContext, connectionId: string): Promise<{ token: string; provider: DnsProvider }> {
-  const [row] = await ctx.db.select().from(dnsConnections).where(eq(dnsConnections.id, connectionId)).limit(1)
-  if (!row || row.status === 'revoked') throw new Error('DNS provider connection is not available')
-  let access = openDnsSecret(row.encryptedAccessToken, ctx.config)
-  const refresh = row.encryptedRefreshToken ? openDnsSecret(row.encryptedRefreshToken, ctx.config) : null
-  const expiring = row.tokenExpiresAt && row.tokenExpiresAt.getTime() < Date.now() + 60_000
-  if (expiring && refresh && row.authKind === 'oauth') {
-    try {
-      const next = await refreshAccessToken(ctx.config, refresh)
-      access = next.accessToken
-      await ctx.db.update(dnsConnections).set({
-        encryptedAccessToken: sealDnsSecret(next.accessToken, ctx.config),
-        encryptedRefreshToken: next.refreshToken ? sealDnsSecret(next.refreshToken, ctx.config) : row.encryptedRefreshToken,
-        tokenExpiresAt: next.expiresAt,
-        scopes: next.scopes ?? row.scopes,
-        status: 'connected',
-        lastError: null,
-        updatedAt: new Date(),
-      }).where(eq(dnsConnections.id, row.id))
-    } catch (error) {
-      await ctx.db.update(dnsConnections).set({ status: 'expired', lastError: (error as Error).message, updatedAt: new Date() }).where(eq(dnsConnections.id, row.id))
-      throw error
+  // Re-read expiry under the row lock so waiting workers reuse the rotated token.
+  const result = await ctx.db.transaction(async (tx) => {
+    const [row] = await tx.select().from(dnsConnections).where(eq(dnsConnections.id, connectionId)).limit(1).for('update')
+    if (!row || row.status === 'revoked') throw new Error('DNS provider connection is not available')
+    let access = openDnsSecret(row.encryptedAccessToken, ctx.config)
+    const refresh = row.encryptedRefreshToken ? openDnsSecret(row.encryptedRefreshToken, ctx.config) : null
+    const expiring = row.tokenExpiresAt && row.tokenExpiresAt.getTime() < Date.now() + 60_000
+    if (expiring && refresh && row.authKind === 'oauth') {
+      try {
+        const next = await refreshAccessToken(ctx.config, refresh)
+        access = next.accessToken
+        await tx.update(dnsConnections).set({
+          encryptedAccessToken: sealDnsSecret(next.accessToken, ctx.config),
+          encryptedRefreshToken: next.refreshToken ? sealDnsSecret(next.refreshToken, ctx.config) : row.encryptedRefreshToken,
+          tokenExpiresAt: next.expiresAt,
+          scopes: next.scopes ?? row.scopes,
+          status: 'connected',
+          lastError: null,
+          updatedAt: new Date(),
+        }).where(eq(dnsConnections.id, row.id))
+      } catch {
+        await tx.update(dnsConnections).set({ status: 'expired', lastError: 'Cloudflare refresh failed. Reconnect the integration.', updatedAt: new Date() }).where(eq(dnsConnections.id, row.id))
+        return null
+      }
     }
-  }
-  return { token: access, provider: createCloudflareProvider(access) }
+    return { token: access, provider: createCloudflareProvider(access) }
+  })
+  if (!result) throw new Error('Cloudflare refresh failed. Reconnect the integration.')
+  return result
 }
 
 async function setState(ctx: AppContext, id: string, patch: Partial<typeof domainDnsConfigs.$inferInsert>) {
@@ -224,7 +230,9 @@ function dnsWaitMessage(dns: Awaited<ReturnType<typeof domainDns>>): string {
 }
 
 export async function advanceProvisioning(ctx: AppContext, configId: string): Promise<void> {
-  const lock = await ctx.redis.set(`dns-provision:${configId}`, '1', 'EX', 90, 'NX')
+  const owner = randomUUID()
+  const key = `dns-provision:${configId}`
+  const lock = await ctx.redis.set(key, owner, 'EX', 90, 'NX')
   if (!lock) return
   try {
     const [config] = await ctx.db.select().from(domainDnsConfigs).where(eq(domainDnsConfigs.id, configId)).limit(1)
@@ -295,7 +303,10 @@ export async function advanceProvisioning(ctx: AppContext, configId: string): Pr
       nextRetryAt: new Date(Date.now() + (retryAfter ?? backoffMs(retry))),
     })
   } finally {
-    await ctx.redis.del(`dns-provision:${configId}`)
+    await ctx.redis.eval(
+      "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
+      1, key, owner,
+    )
   }
 }
 

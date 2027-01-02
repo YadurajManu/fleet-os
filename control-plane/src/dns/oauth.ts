@@ -49,6 +49,7 @@ function basicAuth(config: Config): string {
 async function tokenRequest(config: Config, body: URLSearchParams, fetchImpl: typeof fetch): Promise<TokenSet> {
   const response = await fetchImpl(CLOUDFLARE_TOKEN_URL, {
     method: 'POST',
+    signal: AbortSignal.timeout(10_000),
     headers: {
       authorization: `Basic ${basicAuth(config)}`,
       'content-type': 'application/x-www-form-urlencoded',
@@ -109,6 +110,7 @@ export async function revokeCloudflareToken(
   if (!cloudflareOAuthConfigured(config)) return
   await fetchImpl(CLOUDFLARE_REVOKE_URL, {
     method: 'POST',
+    signal: AbortSignal.timeout(10_000),
     headers: {
       authorization: `Basic ${basicAuth(config)}`,
       'content-type': 'application/x-www-form-urlencoded',
