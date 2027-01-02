@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { TONE_TEXT, toneOf } from '../lib/format'
 
 /* The mark from the marketing site: six peers, one live, wired into a mesh. */
@@ -111,6 +111,32 @@ export function ConfirmDialog({
   onConfirm: () => void
   onCancel: () => void
 }) {
+  const dialog = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const container = dialog.current
+    if (!open || !container) return
+    const trigger = document.activeElement as HTMLElement | null
+    const controls = () => Array.from(container.querySelectorAll<HTMLElement>('input:enabled, button:enabled, a[href], select:enabled'))
+    controls()[0]?.focus()
+    const trap = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return
+      const items = controls()
+      const first = items[0]
+      const last = items[items.length - 1]
+      if (!first || !last) { event.preventDefault(); return }
+      if (!container.contains(document.activeElement) ||
+          document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first).focus()
+      }
+    }
+    document.addEventListener('keydown', trap)
+    return () => {
+      document.removeEventListener('keydown', trap)
+      trigger?.focus()
+    }
+  }, [open])
+
   const [typed, setTyped] = useState('')
 
   // Reset between openings, or a second dialog inherits the first one's input
@@ -141,6 +167,7 @@ export function ConfirmDialog({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      ref={dialog}
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -167,7 +194,6 @@ export function ConfirmDialog({
           <div className="mt-4">
             <Field
               label={`Type "${confirmPhrase}" to confirm`}
-              autoFocus
               value={typed}
               autoComplete="off"
               spellCheck={false}

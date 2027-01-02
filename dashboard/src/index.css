@@ -293,3 +293,15 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
     transition: none !important;
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .domain-surface, .domain-surface [aria-live="polite"], [role="dialog"] > div {
+    animation: fleet-reveal 210ms cubic-bezier(.2,.7,.2,1);
+  }
+  .domain-surface li { transition: color 160ms ease; }
+  .domain-surface button:active:not(:disabled) { transform: translateY(1px); }
+  @keyframes fleet-reveal {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}

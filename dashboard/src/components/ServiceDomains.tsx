@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { usePoll } from '../lib/auth'
 import { Button, ConfirmDialog, Copyable, ErrorNote, Panel } from './ui'
@@ -22,6 +22,8 @@ type Domain = {
   source: 'api' | 'manifest' | 'legacy'
   challenge: string | null
   verifiedAt: string | null
+  redirectCode?: number | null
+  certificateExpiresAt?: string | null
   tlsVerifiedAt: string | null
   primary: boolean
   status: string
@@ -46,6 +48,8 @@ function wait(ms: number) { return new Promise((resolve) => setTimeout(resolve, 
 export default function ServiceDomains({ serviceId, canEdit }: { serviceId: string; canEdit: boolean }) {
   const path = `/services/${serviceId}/domains`
   const { data, error, refetch } = usePoll(() => api<DomainList>(path), path, 5000)
+  const cancelPopup = useRef<(() => void) | null>(null)
+  useEffect(() => () => cancelPopup.current?.(), [serviceId])
   const [host, setHost] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [actionError, setActionError] = useState<unknown>(null)
@@ -56,14 +60,21 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
   const [preview, setPreview] = useState<Record<string, Preview>>({})
   const [zones, setZones] = useState<Record<string, Array<{ id: string; name: string; accountName: string | null }>>>({})
 
+  const value = host.trim().toLowerCase().replace(/\.$/, '')
+  const invalid = !value ? '' : data?.domains.some(d => d.host === value) || data?.managed === value
+    ? 'This address is already attached.'
+    : value.length > 253 || value.split('.').some(label => !/^[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?$/u.test(label))
+      ? 'Use a hostname like app.example.com without a path, port or protocol.' : ''
   useEffect(() => {
-    const value = host.trim()
+    let current = true
+    setDetected(null)
+    if (invalid) return
     if (!value.includes('.')) { setDetected(null); return }
     const timer = setTimeout(() => {
-      void api<Detect>('/dns/detect', { method: 'POST', body: { host: value } }).then(setDetected).catch(() => setDetected(null))
+      void api<Detect>('/dns/detect', { method: 'POST', body: { host: value } }).then(result => { if (current) setDetected(result) }).catch(() => {})
     }, 400)
-    return () => clearTimeout(timer)
-  }, [host])
+    return () => { current = false; clearTimeout(timer) }
+  }, [value, invalid])
 
   async function action(id: string, run: () => Promise<unknown>) {
     setBusy(id)
@@ -75,7 +86,7 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
     const popup = window.open('about:blank', 'fleet-cloudflare-oauth', 'width=520,height=740')
     const started = await api<{ url: string; completionId: string }>('/integrations/cloudflare/authorize', {
       method: 'POST', body: { domainId: domain.id, popup: Boolean(popup) },
-    })
+    }).catch(error => { popup?.close(); throw error })
     if (!popup) {
       window.location.href = started.url
       return
@@ -84,8 +95,14 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
     const origin = window.location.origin
     await new Promise<void>((resolve, reject) => {
       const timer = window.setTimeout(() => { cleanup(); reject(new Error('Cloudflare authorization timed out')) }, 10 * 60_000)
+      const watch = window.setInterval(() => {
+        if (!popup.closed) return
+        cleanup()
+        resolve()
+      }, 500)
+      cancelPopup.current = () => { cleanup(); reject(new Error('Authorization interrupted')) }
       function onMessage(event: MessageEvent) {
-        if (event.origin !== origin) return
+        if (event.source !== popup || event.origin !== origin) return
         const payload = event.data as { type?: string; id?: string; ok?: boolean }
         if (payload?.type !== 'fleet-dns-oauth' || payload.id !== started.completionId) return
         cleanup()
@@ -93,20 +110,22 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
         else reject(new Error('Cloudflare authorization was cancelled or failed'))
       }
       function cleanup() {
+        cancelPopup.current = null
+        window.clearInterval(watch)
         window.clearTimeout(timer)
         window.removeEventListener('message', onMessage)
       }
       window.addEventListener('message', onMessage)
     })
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 4; i++) {
       const done = await api<{ pending: boolean; ok?: boolean; connectionId?: string }>(`/integrations/cloudflare/complete/${started.completionId}`)
       if (!done.pending) {
         if (!done.ok) throw new Error('Cloudflare authorization failed')
-        break
+        return previewRecords(domain)
       }
       await wait(500)
     }
-    await previewRecords(domain)
+    throw new Error('Authorization window closed. Connect again or use the manual DNS records.')
   }
 
   async function previewRecords(domain: Domain) {
@@ -133,15 +152,16 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
 
       {data?.managed && <>
         <div className="flex flex-wrap gap-2">
-          <input aria-label="New domain or Fleet address" value={host} onChange={(event) => setHost(event.target.value)}
+          <input aria-invalid={!!invalid} aria-describedby={invalid ? "domain-error" : undefined} aria-label="New domain or Fleet address" value={host} onChange={(event) => setHost(event.target.value)}
             placeholder="app.example.com" className="min-w-0 basis-60 grow rounded border border-[var(--color-line-2)] bg-[var(--color-ink-900)] px-3 py-2 font-mono text-[12px] outline-none focus:border-[var(--color-signal)]" disabled={!canEdit || busy !== null} />
-          {canEdit && <Button variant="primary" disabled={!host.trim() || busy !== null} onClick={() => void action('add', async () => {
+          {canEdit && <Button variant="primary" disabled={!!invalid || !host.trim() || busy !== null} onClick={() => void action('add', async () => {
             const created = await api<{ domain: Domain }>(path, { method: 'POST', body: { host: host.trim() } })
             if (created.domain?.kind === 'custom') await api(`${path}/${created.domain.id}/dns/attach`, { method: 'POST' }).catch(() => undefined)
             setHost('')
             setDetected(null)
           })}>{busy === 'add' ? 'Adding…' : 'Add domain'}</Button>}
         </div>
+        {invalid && <p id="domain-error" role="alert" className="text-xs text-[var(--color-warn)]">{invalid}</p>}
         {detected && <p className="font-mono text-[10.5px] text-[var(--color-fg-muted)]">
           {detected.provider === 'cloudflare'
             ? `Cloudflare is authoritative for ${detected.zone ?? detected.host}. After you add the domain you can connect Cloudflare and let Fleet write the records.`
@@ -154,7 +174,7 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
             const check = observed[domain.id]
             const status = domain.provisioning?.state ?? check?.status ?? domain.status
             const plan = preview[domain.id]
-            return <div key={domain.id} className="rounded border border-[var(--color-line)] p-4">
+            return <div key={domain.id} className="domain-surface rounded border border-[var(--color-line)] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -164,9 +184,15 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
                   <div className="mt-1 font-mono text-[10px] text-[var(--color-fg-dim)]">{String(status).replaceAll('_', ' ')} · {domain.kind === 'managed_alias' ? 'Fleet address' : domain.provisioning?.provider ?? 'your domain'}</div>
                   {domain.provisioning?.lastError && <div className="mt-1 font-mono text-[10px] text-[var(--color-warn)]">{domain.provisioning.lastError}</div>}
                   {domain.tlsVerifiedAt && <div className="mt-1 font-mono text-[10px] text-[var(--color-fg-dim)]">HTTPS verified {new Date(domain.tlsVerifiedAt).toLocaleString()}</div>}
-                  {domain.provisioning?.stages && <ol className="mt-3 space-y-1 font-mono text-[10px]">
-                    {domain.provisioning.stages.map((stage) => <li key={stage.id} className={stage.done ? 'text-[var(--color-signal)]' : stage.current ? 'text-[var(--color-warn)]' : 'text-[var(--color-fg-dim)]'}>
-                      {stage.done ? 'Done' : stage.current ? 'Now' : 'Waiting'} · {stage.label}
+                  {domain.certificateExpiresAt && <div className="mt-1 font-mono text-xs">
+                    <span className={Date.parse(domain.certificateExpiresAt) - Date.now() < 14 * 86400000 ? 'text-[var(--color-warn)]' : 'text-[var(--color-fg-muted)]'}>
+                      Certificate expiry · {new Date(domain.certificateExpiresAt).toLocaleDateString()}
+                    </span>
+                  </div>}
+                  {domain.redirectCode && <div className="mt-2 text-xs">HTTP {domain.redirectCode} → {data.primary}</div>}
+                  {domain.provisioning?.stages && <ol aria-label="Provisioning progress" className="mt-3 space-y-1.5 font-mono text-xs">
+                    {domain.provisioning.stages.map((stage) => <li aria-current={stage.current ? "step" : undefined} key={stage.id} className={stage.done ? 'text-[var(--color-signal)]' : stage.current ? 'text-[var(--color-warn)]' : 'text-[var(--color-fg-dim)]'}>
+                      <span className="inline-block w-20">{stage.done ? '✓ Done' : stage.current ? '→ Now' : 'Waiting'}</span>{stage.label}
                     </li>)}
                   </ol>}
                 </div>
@@ -176,9 +202,26 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
                     const result = await api<Check>(`${path}/${domain.id}/check`, { method: 'POST' })
                     setObserved((current) => ({ ...current, [domain.id]: result }))
                   })}>Check DNS</Button>}
-                  {canEdit && !plan && domain.provisioning?.connectionId && domain.provisioning.state === 'AWAITING_CONFIRMATION' && <Button variant="primary" disabled={busy !== null} onClick={() => void action(domain.id, () => previewRecords(domain))}>Review DNS</Button>}
-                  {canEdit && !plan && domain.kind === 'custom' && domain.provisioning?.detectedProvider === 'cloudflare' && <Button disabled={busy !== null} onClick={() => void action(`cf-${domain.id}`, () => connectCloudflare(domain))}>{domain.provisioning.connectionId ? 'Reconnect Cloudflare' : 'Connect with Cloudflare'}</Button>}
-                  {canEdit && domain.kind === 'custom' && domain.provisioning && domain.provisioning.state !== 'ACTIVE' && domain.provisioning.state !== 'AWAITING_AUTHORIZATION' && <Button disabled={busy !== null} onClick={() => void action(`retry-${domain.id}`, () => api(`/domains/${domain.id}/retry`, { method: 'POST' }))}>Retry Now</Button>}
+                  {canEdit && !plan && domain.provisioning?.connectionId && ['AUTHORIZED', 'AWAITING_CONFIRMATION'].includes(domain.provisioning.state) && <Button variant="primary" disabled={busy !== null} onClick={() => void action(domain.id, () => previewRecords(domain))}>Review DNS</Button>}
+                  {canEdit && !plan && domain.kind === 'custom' && domain.provisioning?.detectedProvider === 'cloudflare' && <Button disabled={busy !== null} onClick={() => void action(`cf-${domain.id}`, () => connectCloudflare(domain))}>{busy === `cf-${domain.id}` ? 'Waiting for Cloudflare…' : domain.provisioning.connectionId ? 'Reconnect Cloudflare' : 'Connect with Cloudflare'}</Button>}
+                  {canEdit && domain.kind === 'custom' && domain.provisioning && !['ACTIVE', 'AUTHORIZED', 'AWAITING_CONFIRMATION'].includes(domain.provisioning.state) && <Button disabled={busy !== null} onClick={() => void action(`retry-${domain.id}`, () => api(`/domains/${domain.id}/retry`, { method: 'POST' }))}>Retry Now</Button>}
+                  {domain.tlsVerifiedAt && status !== 'DEGRADED' && <a href={`https://${domain.host}`} target="_blank" rel="noreferrer"
+                    className="self-center text-xs text-[var(--color-signal)] hover:underline">Open website ↗</a>}
+                  {canEdit && !domain.primary && (domain.tlsVerifiedAt || domain.kind === 'managed_alias' || domain.redirectCode) &&
+                    <label className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-fg-muted)]">
+                      Redirect to primary
+                      <select aria-label={`Redirect ${domain.host} to ${data.primary}`} className="rounded border border-[var(--color-line)] bg-[var(--color-ink-900)] p-2"
+                        disabled={busy !== null} value={domain.redirectCode ?? ''} onChange={event => {
+                          const code = Number(event.target.value) || null
+                          void action(domain.id, () => api(`${path}/${domain.id}/redirect`, { method: 'POST', body: { code } }))
+                        }}>
+                        <option value="">Off</option>
+                        <option value="302">302 · Temporary</option>
+                        <option value="307">307 · Keep method</option>
+                        <option value="301">301 · Permanent</option>
+                        <option value="308">308 · Keep method</option>
+                      </select>
+                    </label>}
                   {canEdit && !domain.primary && <Button disabled={busy !== null || (domain.kind === 'custom' && !domain.tlsVerifiedAt)} onClick={() => void action(domain.id, () => api(`${path}/${domain.id}/primary`, { method: 'POST' }))}>Make primary</Button>}
                   {canEdit && domain.source !== 'manifest' && <Button variant="danger" disabled={busy !== null} onClick={() => { setRemoveDns(false); setRemove(domain) }}>Remove</Button>}
                 </div>
@@ -232,7 +275,13 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
         </div>
       </>}
     </div>
-    <ConfirmDialog open={!!remove} title="Remove domain" body={remove ? `Remove ${remove.host}? The permanent Fleet URL remains available.` : ''}
+    <ConfirmDialog open={!!remove} title="Remove domain" body={remove && <>
+      <p>Remove {remove.host}? The permanent Fleet URL remains available.</p>
+      {remove.provisioning?.connectionId && <label className="mt-4 flex items-center gap-2">
+        <input type="checkbox" checked={removeDns} onChange={event => setRemoveDns(event.target.checked)} />
+        Also delete matching DNS records created by Fleet
+      </label>}
+    </>}
       confirmLabel="Remove domain" busy={busy !== null} onCancel={() => setRemove(null)} onConfirm={() => {
         if (!remove) return
         const selected = remove
@@ -240,9 +289,5 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
         setRemove(null)
         void action(selected.id, () => api(`${path}/${selected.id}`, { method: 'DELETE', body: { removeDns: wipe } }))
       }} />
-    {remove?.provisioning?.connectionId && <label className="sr-only">Remove DNS records</label>}
-    {remove && <div className="px-5 pb-4 font-mono text-[11px] text-[var(--color-fg-muted)]">
-      <label className="flex items-center gap-2"><input type="checkbox" checked={removeDns} onChange={(event) => setRemoveDns(event.target.checked)} /> Also delete Fleet-managed DNS records that still match</label>
-    </div>}
   </Panel>
 }
