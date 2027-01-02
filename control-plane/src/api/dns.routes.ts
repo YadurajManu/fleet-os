@@ -163,18 +163,23 @@ export async function dnsRoutes(app: FastifyInstance) {
       reply.type('text/html').send(callbackPage({ ok: false, completionId, message, origin }))
 
     if (!query.success || !query.data.state) return fail('Authorization state was missing.')
-    const raw = await redis.get(`dns:oauth:${query.data.state}`)
-    await redis.del(`dns:oauth:${query.data.state}`)
+    const raw = await redis.getdel(`dns:oauth:${query.data.state}`)
     if (!raw) return fail('That authorization link expired or was already used.')
     const session = JSON.parse(raw) as {
       orgId: string; userId: string; serviceId: string; domainId: string; host: string
       verifier: string; completionId: string; zoneId: string | null
     }
+    const [member] = await db.select({ role: orgMembers.role }).from(orgMembers)
+      .where(and(eq(orgMembers.orgId, session.orgId), eq(orgMembers.userId, session.userId))).limit(1)
+    const [binding] = await db.select({ id: domainDnsConfigs.id }).from(domainDnsConfigs)
+      .where(and(eq(domainDnsConfigs.domainId, session.domainId), eq(domainDnsConfigs.orgId, session.orgId),
+        eq(domainDnsConfigs.serviceId, session.serviceId), eq(domainDnsConfigs.hostname, session.host))).limit(1)
+    if (!binding || !member || !can(member.role, 'service.update')) return fail('Domain access changed. Restart authorization.')
     if (query.data.error || !query.data.code) {
-      await redis.set(`dns:oauth:done:${session.completionId}`, JSON.stringify({ ok: false, error: query.data.error_description || query.data.error || 'denied' }), 'EX', 600)
+      await redis.set(`dns:oauth:done:${session.completionId}`, JSON.stringify({ userId: session.userId, ok: false, error: 'Authorization cancelled' }), 'EX', 600)
       await db.update(domainDnsConfigs).set({ state: 'FAILED', lastError: 'Cloudflare authorization was cancelled or denied', updatedAt: new Date() })
         .where(eq(domainDnsConfigs.domainId, session.domainId))
-      return fail(query.data.error_description || 'Cloudflare authorization was cancelled.', session.completionId)
+      return fail('Cloudflare authorization was cancelled.', session.completionId)
     }
 
     try {
@@ -200,12 +205,12 @@ export async function dnsRoutes(app: FastifyInstance) {
         connectionId: connection!.id, provider: 'cloudflare', state: 'AUTHORIZED', lastError: null, updatedAt: new Date(),
       }).where(eq(domainDnsConfigs.domainId, session.domainId))
       await redis.set(`dns:oauth:done:${session.completionId}`, JSON.stringify({
-        ok: true, connectionId: connection!.id, domainId: session.domainId,
+        userId: session.userId, ok: true, connectionId: connection!.id, domainId: session.domainId,
       }), 'EX', 600)
       return reply.type('text/html').send(callbackPage({ ok: true, completionId: session.completionId, message: 'Connected', origin }))
     } catch (error) {
-      await redis.set(`dns:oauth:done:${session.completionId}`, JSON.stringify({ ok: false, error: (error as Error).message }), 'EX', 600)
-      await db.update(domainDnsConfigs).set({ state: 'FAILED', lastError: (error as Error).message, updatedAt: new Date() })
+      await redis.set(`dns:oauth:done:${session.completionId}`, JSON.stringify({ userId: session.userId, ok: false, error: 'Cloudflare authorization failed' }), 'EX', 600)
+      await db.update(domainDnsConfigs).set({ state: 'FAILED', lastError: 'Cloudflare authorization could not be completed. Reconnect to retry.', updatedAt: new Date() })
         .where(eq(domainDnsConfigs.domainId, session.domainId))
       return fail('Cloudflare authorization could not be completed.', session.completionId)
     }
@@ -215,7 +220,9 @@ export async function dnsRoutes(app: FastifyInstance) {
     const id = z.string().min(8).max(64).parse((req.params as { id: string }).id)
     const raw = await redis.get(`dns:oauth:done:${id}`)
     if (!raw) return { pending: true }
-    return { pending: false, ...JSON.parse(raw) }
+    const { userId, ...result } = JSON.parse(raw)
+    if (userId !== req.userId) throw ApiError.notFound('Authorization')
+    return { pending: false, ...result }
   })
 
   app.post('/integrations/cloudflare/token', { preHandler: requireOrgAdmin }, async (req) => {
