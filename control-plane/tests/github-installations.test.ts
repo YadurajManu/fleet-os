@@ -354,6 +354,18 @@ describe('install flow helpers', () => {
       'https://fleet.example/settings?github=connected'
     )
     assert.equal(
+      dashboardReturn({ PUBLIC_DASHBOARD_URL: 'https://fleet.example/' }, 'connected', undefined, '/studio/new'),
+      'https://fleet.example/studio/new?github=connected'
+    )
+    assert.equal(
+      dashboardReturn({ PUBLIC_DASHBOARD_URL: 'https://fleet.example/' }, 'failed', 'x', 'https://evil.example'),
+      'https://fleet.example/settings?github=failed&reason=x'
+    )
+    assert.equal(
+      dashboardReturn({ PUBLIC_DASHBOARD_URL: 'https://fleet.example/' }, 'failed', 'x', '//evil.example'),
+      'https://fleet.example/settings?github=failed&reason=x'
+    )
+    assert.equal(
       dashboardReturn({}, 'failed', 'expired_or_unrecognised_link'),
       '/settings?github=failed&reason=expired_or_unrecognised_link'
     )
