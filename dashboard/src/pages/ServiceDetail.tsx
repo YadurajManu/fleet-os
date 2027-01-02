@@ -13,6 +13,7 @@ import Diagnose from '../components/Diagnose'
 import Backups from '../components/Backups'
 import ServiceDomains from '../components/ServiceDomains'
 import ServiceSecrets from '../components/ServiceSecrets'
+import DeployProgress from '../components/DeployProgress'
 
 type Preview = {
   decision:
@@ -212,6 +213,7 @@ export default function ServiceDetail() {
       </div>
 
       <ErrorNote error={actionError} />
+      {serviceId && ['queued', 'building', 'pushing', 'scheduling', 'deploying'].includes(service.current?.status ?? '') && <DeployProgress serviceId={serviceId} />}
 
       <div id="secrets" className="scroll-mt-24">
         <ServiceSecrets service={service} canEdit={canEdit} />

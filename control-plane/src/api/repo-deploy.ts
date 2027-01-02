@@ -1,14 +1,15 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { eq } from 'drizzle-orm'
 import { join } from 'node:path'
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify'
-import { githubRepositories, services } from '../db/schema.js'
+import { githubRepositories, services, studioProjects } from '../db/schema.js'
 import { parseManifest } from '../manifest/parse.js'
 import { syncManifest } from '../manifest/sync.js'
 import { checkoutRepo } from '../git/checkout.js'
 import { authenticatedCloneUrl } from '../github/app.js'
 import { installationForRepoInOrg } from '../github/installations.js'
 import { normaliseRepo, projectForRepo } from '../github/repo-url.js'
+import { writeGeneratedFiles } from '../studio/inspect.js'
 import { deployFromPush } from './deploy.js'
 import { dispatchEvent } from '../alerting/dispatch.js'
 
@@ -78,9 +79,21 @@ export async function deployRepository(
     // single push change resources, routes, or services without a second
     // manual dashboard step.
     const manifestPath = spec.connected?.manifestPath ?? 'fleet.yaml'
+    const [studio] = spec.connected
+      ? await db.select().from(studioProjects).where(eq(studioProjects.repoFullName, spec.connected.fullName)).limit(1)
+      : []
+    if (studio?.generatedFiles.length) await writeGeneratedFiles(checkout.path, studio.generatedFiles)
+    let manifestSource: string
+    try {
+      manifestSource = await readFile(join(checkout.path, manifestPath), 'utf8')
+    } catch {
+      if (!studio?.manifest) throw new Error(`no ${manifestPath} on this commit and no Deployment Studio manifest is stored`)
+      manifestSource = studio.manifest
+      await writeFile(join(checkout.path, manifestPath), studio.manifest)
+    }
     const parsedManifest = parseManifest(
-      await readFile(join(checkout.path, manifestPath), 'utf8'),
-      projectForRepo(spec.connected?.fullName ?? spec.sourceUrl)
+      manifestSource,
+      studio?.name ?? projectForRepo(spec.connected?.fullName ?? spec.sourceUrl)
     )
 
     // A connected repository is enough to bootstrap: services in its manifest
@@ -102,7 +115,7 @@ export async function deployRepository(
       spec.orgId,
       manifest,
       undefined,
-      projectForRepo(spec.connected?.fullName ?? spec.sourceUrl)
+      studio?.name ?? projectForRepo(spec.connected?.fullName ?? spec.sourceUrl)
     )
 
     const refreshed = await db.select().from(services).where(eq(services.fleetId, spec.fleetId))

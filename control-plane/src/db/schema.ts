@@ -344,6 +344,8 @@ export const githubRepositories = pgTable(
     branch: text('branch').notNull(),
     manifestPath: text('manifest_path').notNull().default('fleet.yaml'),
     isPrivate: boolean('is_private').notNull().default(false),
+    previewEnabled: boolean('preview_enabled').notNull().default(false),
+    previewLimit: integer('preview_limit').notNull().default(3),
     createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1148,3 +1150,46 @@ export const databaseBackupSchedules = pgTable('database_backup_schedules', {
   retentionDays: integer('retention_days'),
   lastQueuedAt: timestamp('last_queued_at', { withTimezone: true }),
 }, t => [index('database_backup_schedules_due_idx').on(t.enabled, t.nextRunAt)])
+
+export const studioDrafts = pgTable('studio_drafts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  fleetId: uuid('fleet_id').notNull().references(() => fleets.id, { onDelete: 'cascade' }),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  source: text('source').notNull(),
+  project: text('project').notNull(),
+  payload: jsonb('payload').$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index('studio_drafts_fleet_idx').on(t.fleetId, t.updatedAt)])
+
+export const studioEnvironments = pgTable('studio_environments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  fleetId: uuid('fleet_id').notNull().references(() => fleets.id, { onDelete: 'cascade' }),
+  project: text('project').notNull(),
+  name: text('name').notNull(),
+  kind: text('kind').notNull(),
+  branch: text('branch'),
+  parentEnvironmentId: uuid('parent_environment_id'),
+  previewPullRequest: integer('preview_pull_request'),
+  previewExpiresAt: timestamp('preview_expires_at', { withTimezone: true }),
+  isolated: boolean('isolated').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('studio_environments_fleet_project_name_key').on(t.fleetId, t.project, t.name),
+  index('studio_environments_preview_idx').on(t.fleetId, t.previewPullRequest),
+])
+
+export const studioProjects = pgTable('studio_projects', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  fleetId: uuid('fleet_id').notNull().references(() => fleets.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  source: text('source').notNull(),
+  repoFullName: text('repo_full_name'),
+  branch: text('branch'),
+  manifest: text('manifest'),
+  generatedFiles: jsonb('generated_files').$type<Array<{ path: string; content: string }>>().notNull().default([]),
+  detection: jsonb('detection').$type<Record<string, unknown>>(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex('studio_projects_fleet_name_key').on(t.fleetId, t.name)])
