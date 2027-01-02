@@ -42,12 +42,30 @@ export default function NewProject() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
 
-  const status = usePoll(() => api<{ configured: boolean; installations: Array<{ id: number; account: string; active: boolean | null }> }>(`/fleets/${fleet!.id}/github/status`), fleet ? `/fleets/${fleet.id}/github/status` : null, 20_000)
-  const installationId = status.data?.installations?.[0]?.id ?? null
+  const status = usePoll(() => api<{ configured: boolean; canInstall?: boolean; error?: string; identity?: { slug: string; name: string } | null; installations: Array<{ id: number; account: string; active: boolean | null }> }>(`/fleets/${fleet!.id}/github/status`), fleet ? `/fleets/${fleet.id}/github/status` : null, 20_000)
+  const installationId = status.data?.installations?.find((item) => item.active !== false)?.id ?? null
+  const staleInstall = Boolean(status.data?.installations?.length && !installationId)
   const catalog = usePoll(() => api<{ repos: Repo[] }>(`/fleets/${fleet!.id}/github/catalog?installation=${installationId}`), installationId && fleet ? `/fleets/${fleet.id}/github/catalog?installation=${installationId}` : null, 30_000)
   const branches = usePoll(() => api<{ branches: Array<{ name: string }> }>(`/fleets/${fleet!.id}/github/branches?installationId=${installationId}&fullName=${encodeURIComponent(selected!.fullName)}`), selected && installationId && fleet ? `/fleets/${fleet.id}/github/branches/${selected.fullName}` : null, 0)
 
   useEffect(() => { if (selected) setBranch(selected.defaultBranch) }, [selected])
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (!params.get('github')) return
+    setSource('github')
+    try {
+      const saved = sessionStorage.getItem('fleet-os.studio.github')
+      if (saved) {
+        const parsed = JSON.parse(saved) as { search?: string; project?: string }
+        if (parsed.search) setSearch(parsed.search)
+        if (parsed.project) setProject(parsed.project)
+      }
+    } catch { /* ignore broken local state */ }
+    if (params.get('github') === 'failed') setError(new Error(params.get('reason') || 'GitHub could not be connected'))
+    status.refetch()
+    catalog.refetch()
+  }, [])
 
   const repos = useMemo(() => {
     const needle = search.trim().toLowerCase()
@@ -55,8 +73,15 @@ export default function NewProject() {
   }, [catalog.data?.repos, search])
 
   async function connectGithub() {
-    const { url } = await api<{ url: string }>(`/fleets/${fleet!.id}/github/install-url`, { method: 'POST' })
-    window.location.href = url
+    sessionStorage.setItem('fleet-os.studio.github', JSON.stringify({ search, project }))
+    setBusy(true); setError(null)
+    try {
+      const { url } = await api<{ url: string }>(`/fleets/${fleet!.id}/github/install-url`, { method: 'POST', body: { returnTo: '/studio/new' } })
+      window.location.href = url
+    } catch (err) {
+      setError(err)
+      setBusy(false)
+    }
   }
 
   async function runInspect() {
@@ -104,8 +129,12 @@ export default function NewProject() {
       {source === 'github' && (
         <Panel title="github repository">
           <div className="space-y-4 p-4">
+            {status.loading && <p className="font-mono text-[11px] text-[var(--color-fg-dim)]">Checking the GitHub App…</p>}
             {!status.data?.configured && <p className="text-[13px] text-[var(--color-warn)]">This control plane has no GitHub App configured.</p>}
-            {status.data?.configured && !installationId && <Button variant="primary" onClick={() => void connectGithub()}>Connect GitHub</Button>}
+            {status.data?.error && <p className="text-[13px] text-[var(--color-warn)]">{status.data.error}</p>}
+            {status.data?.identity && <p className="font-mono text-[11px] text-[var(--color-fg-muted)]">Verified App {status.data.identity.name} · {status.data.identity.slug}</p>}
+            {staleInstall && <p className="text-[13px] text-[var(--color-warn)]">The previous GitHub installation is not valid for the current App. Connect GitHub again.</p>}
+            {status.data?.configured && !installationId && <Button variant="primary" disabled={busy || status.data.canInstall === false} onClick={() => void connectGithub()}>{busy ? 'Opening GitHub…' : 'Connect GitHub'}</Button>}
             {installationId && <>
               <input aria-label="Search repositories" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search repositories" className="w-full rounded border border-[var(--color-line-2)] bg-[var(--color-ink-900)] px-3 py-2 font-mono text-[12px]" />
               <div className="max-h-72 overflow-auto border border-[var(--color-line)]">

@@ -21,6 +21,23 @@ export type InstallIntent = {
   orgId: string
   fleetId: string
   userId: string
+  returnTo?: string
+}
+
+export function safeDashboardPath(path?: string | null): string {
+  if (
+    !path ||
+    !path.startsWith('/') ||
+    path.startsWith('//') ||
+    path.includes('://') ||
+    path.includes('\\') ||
+    path.includes('?') ||
+    path.includes('#') ||
+    path.includes('..')
+  ) {
+    return '/settings'
+  }
+  return path
 }
 
 /** Mint a nonce for one install attempt. */
@@ -54,8 +71,9 @@ export async function redeemInstall(ctx: AppContext, state: string): Promise<Ins
  * per-request redirect_uri to set here — the callback address lives in the
  * App's own settings, which is what makes it trustworthy.
  */
-export function installUrl(config: GitHubConfig, state: string): string {
-  if (!config.slug) {
+export function installUrl(config: GitHubConfig, state: string, verifiedSlug?: string): string {
+  const slug = (verifiedSlug || config.slug || '').trim()
+  if (!slug) {
     throw new ApiError(
       501,
       'github_slug_missing',
@@ -63,8 +81,7 @@ export function installUrl(config: GitHubConfig, state: string): string {
         'install page. Set GITHUB_APP_SLUG to the value in https://github.com/apps/<slug>.'
     )
   }
-  const slug = encodeURIComponent(config.slug)
-  return `https://github.com/apps/${slug}/installations/new?state=${encodeURIComponent(state)}`
+  return `https://github.com/apps/${encodeURIComponent(slug)}/installations/new?state=${encodeURIComponent(state)}`
 }
 
 /**
@@ -77,9 +94,11 @@ export function installUrl(config: GitHubConfig, state: string): string {
 export function dashboardReturn(
   config: { PUBLIC_DASHBOARD_URL?: string },
   outcome: 'connected' | 'failed',
-  detail?: string
+  detail?: string,
+  returnTo?: string | null
 ): string {
   const base = (config.PUBLIC_DASHBOARD_URL ?? '').replace(/\/+$/, '')
+  const path = safeDashboardPath(returnTo)
   const query = `github=${outcome}${detail ? `&reason=${encodeURIComponent(detail)}` : ''}`
-  return `${base}/settings?${query}`
+  return `${base}${path}?${query}`
 }

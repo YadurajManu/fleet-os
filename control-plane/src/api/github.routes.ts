@@ -63,6 +63,7 @@ export async function githubRoutes(app: FastifyInstance) {
     let misconfiguredSlug: { configured: string; actual: string } | undefined
     // Installs that reached GitHub but never reached us. See countUnclaimed.
     let unclaimedInstallations = 0
+    let verified: { id: number; slug: string; name: string } | undefined
     try {
       live = await listInstallations(app.ctx.github)
       unclaimedInstallations = await countUnclaimed(app.ctx, live.map((i) => String(i.id)))
@@ -70,6 +71,7 @@ export async function githubRoutes(app: FastifyInstance) {
       if (slugMismatch(app.ctx.github, identity)) {
         misconfiguredSlug = { configured: app.ctx.github.slug!, actual: identity.slug }
       }
+      verified = identity
     } catch (err) {
       if (!(err instanceof GitHubError)) throw err
       error = err.message
@@ -79,7 +81,9 @@ export async function githubRoutes(app: FastifyInstance) {
       configured: true,
       webhookBase,
       clientId: app.ctx.github.clientId ?? null,
-      canInstall: Boolean(app.ctx.github.slug),
+      canInstall: Boolean(verified?.slug || app.ctx.github.slug),
+      identity: verified ?? null,
+      installUrlBase: verified?.slug ? `https://github.com/apps/${verified.slug}` : null,
       error,
       misconfiguredSlug,
       unclaimedInstallations,
@@ -108,12 +112,28 @@ export async function githubRoutes(app: FastifyInstance) {
     async (req) => {
       const config = github()
       const { fleetId } = req.params as { fleetId: string }
+      const body = z.object({ returnTo: z.string().max(200).optional() }).safeParse(req.body ?? {})
+      // Prefer GitHub's own slug so a stale GITHUB_APP_SLUG cannot mint a 404
+      // install link. Tests and a temporarily unreachable GitHub still work
+      // from the configured slug; a confirmed mismatch is refused.
+      let verifiedSlug: string | undefined
+      try {
+        const identity = await appIdentity(config)
+        if (config.slug && slugMismatch(config, identity)) {
+          throw new ApiError(500, 'app_slug_mismatch', `GITHUB_APP_SLUG is ${config.slug}, but GitHub identifies this App as ${identity.slug}`)
+        }
+        verifiedSlug = identity.slug
+      } catch (err) {
+        if (err instanceof ApiError) throw err
+        if (!config.slug) throw err
+      }
       const state = await beginInstall(app.ctx, {
         orgId: req.orgId!,
         fleetId,
         userId: req.userId!,
+        returnTo: body.success ? body.data.returnTo : undefined,
       })
-      return { url: installUrl(config, state), expiresInSec: 600 }
+      return { url: installUrl(config, state, verifiedSlug), expiresInSec: 600, slug: verifiedSlug ?? config.slug }
     }
   )
 
@@ -132,7 +152,8 @@ export async function githubRoutes(app: FastifyInstance) {
       })
       .safeParse(req.query)
 
-    const fail = (reason: string) => reply.redirect(dashboardReturn(app.ctx.config, 'failed', reason))
+    let returnTo: string | undefined
+    const fail = (reason: string) => reply.redirect(dashboardReturn(app.ctx.config, 'failed', reason, returnTo))
 
     if (!query.success) return fail('malformed_callback')
     const { installation_id: installationId, setup_action: action, state } = query.data
@@ -143,6 +164,7 @@ export async function githubRoutes(app: FastifyInstance) {
     if (!installationId) return fail('no_installation_id')
 
     const intent = state ? await redeemInstall(app.ctx, state) : null
+    returnTo = intent?.returnTo
     if (!intent) {
       // Either the link expired, or somebody arrived here without starting the
       // flow in Fleet. Both must refuse: the alternative is claiming an
@@ -200,7 +222,7 @@ export async function githubRoutes(app: FastifyInstance) {
     }
 
     req.log.info({ installationId, account: account.login, orgId: intent.orgId }, 'GitHub installation claimed')
-    return reply.redirect(dashboardReturn(app.ctx.config, 'connected'))
+    return reply.redirect(dashboardReturn(app.ctx.config, 'connected', undefined, intent.returnTo))
   })
 
   app.get('/fleets/:fleetId/github/catalog', { preHandler: requireFleetPermission('service.read') }, async (req) => {
