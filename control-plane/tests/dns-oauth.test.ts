@@ -127,3 +127,17 @@ test('DNS credentials seal and open with the configured key', () => {
   assert.equal(openDnsSecret(sealed, config), 'cf-token')
   assert.equal(JSON.stringify(sealed).includes('cf-token'), false)
 })
+
+test('record replacement confirmation is scoped to the exact preview and connection', async () => {
+  const { previewRevision } = await import('../src/dns/preview.js')
+  const host = 'app.example.com'
+  const zone = 'example.com'
+  const desired = desiredFleetRecords({ host, zone, target: 'fleet.example.org', targetAddresses: [], challenge: 'proof' })
+  const existing = [{ id: 'one', name: host, type: 'A', content: '192.0.2.1' }]
+  const plan = { connectionId: 'first', zoneId: 'zone', preview: previewDnsChanges({ host, zone, desired, existing }) }
+  const revision = previewRevision(plan)
+  assert.notEqual(previewRevision({ ...plan, connectionId: 'second' }), revision)
+  assert.notEqual(previewRevision({ ...plan, zoneId: 'other' }), revision)
+  existing[0]!.content = '192.0.2.2'
+  assert.notEqual(previewRevision(plan), revision)
+})

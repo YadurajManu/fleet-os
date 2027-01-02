@@ -8,7 +8,7 @@ import { lookupAuthoritative, lookupPublic, resolvePublicAddresses } from './loo
 import { createCloudflareProvider, CloudflareApiError } from './cloudflare.js'
 import { openDnsSecret, sealDnsSecret } from './credentials.js'
 import { refreshAccessToken } from './oauth.js'
-import { desiredFleetRecords, previewDnsChanges, type DnsPreview } from './preview.js'
+import { desiredFleetRecords, previewDnsChanges, previewRevision, type DnsPreview } from './preview.js'
 import type { DnsProvider } from './provider.js'
 
 export const PROVISION_STATES = [
@@ -154,24 +154,32 @@ export async function buildPreview(ctx: AppContext, domainId: string, zoneId?: s
 export async function applyDnsPreview(ctx: AppContext, opts: {
   domainId: string
   actorUserId?: string
+  revision?: string | undefined
   confirmReplace: boolean
   zoneId?: string
 }): Promise<DnsPreview> {
   const built = await buildPreview(ctx, opts.domainId, opts.zoneId)
+  if (opts.confirmReplace && opts.revision !== previewRevision(built)) {
+    throw new Error('DNS records changed or confirmation expired. Preview the records again before replacing them.')
+  }
   if (built.preview.conflicts.length && !opts.confirmReplace) {
     const [config] = await ctx.db.select().from(domainDnsConfigs).where(eq(domainDnsConfigs.domainId, opts.domainId)).limit(1)
     if (config) await setState(ctx, config.id, { state: 'AWAITING_CONFIRMATION', zoneId: built.zoneId, zoneName: built.zoneName, lastError: null })
     return built.preview
   }
   const [config] = await ctx.db.select().from(domainDnsConfigs).where(eq(domainDnsConfigs.domainId, opts.domainId)).limit(1)
-  if (!config) throw new Error('Domain provisioning has not started')
+  if (!config || config.connectionId !== built.connectionId) throw new Error('DNS connection changed. Preview again.')
   const { provider } = await connectionToken(ctx, built.connectionId)
   await setState(ctx, config.id, { state: 'CONFIGURING_DNS', zoneId: built.zoneId, zoneName: built.zoneName, lastError: null })
   const managed: Array<{ id: string; type: string; name: string; content: string }> = []
 
   for (const change of built.preview.changes) {
     if (change.action === 'keep') {
-      for (const record of change.existing) managed.push({ id: record.id, type: record.type, name: record.name, content: record.content })
+      // Never adopt matching DNS records that were created outside Fleet.
+      for (const record of change.existing) {
+        const owned = config.managedRecords.find(item => item.id === record.id && item.content === record.content)
+        if (owned) managed.push(owned)
+      }
       continue
     }
     if (change.action === 'conflict') {
@@ -243,7 +251,7 @@ export async function advanceProvisioning(ctx: AppContext, configId: string): Pr
     const target = ingressTarget(ctx.config.INGRESS_ZONE)
 
     if (config.state === 'CONFIGURING_DNS') {
-      await applyDnsPreview(ctx, { domainId: domain.id, confirmReplace: true, zoneId: config.zoneId ?? undefined })
+      await applyDnsPreview(ctx, { domainId: domain.id, confirmReplace: false, zoneId: config.zoneId ?? undefined })
       return
     }
 
@@ -366,7 +374,12 @@ export async function removeManagedRecords(ctx: AppContext, domainId: string, ac
   if (!config?.connectionId || !config.zoneId) return 0
   const { provider } = await connectionToken(ctx, config.connectionId)
   let removed = 0
+  // Older versions also recorded pre-existing records as managed.
+  const created = await ctx.db.select({ id: dnsChangeAudits.providerRecordId }).from(dnsChangeAudits)
+    .where(and(eq(dnsChangeAudits.domainId, domainId), eq(dnsChangeAudits.operation, 'create'), eq(dnsChangeAudits.result, 'ok')))
+  const owned = new Set(created.map(row => row.id))
   for (const managed of config.managedRecords) {
+    if (!owned.has(managed.id)) continue
     const current = (await provider.listRecords(config.zoneId, managed.name)).find((record) => record.id === managed.id)
     if (!current) continue
     const same = current.type === managed.type && current.content.replace(/\.$/, '') === managed.content.replace(/\.$/, '')

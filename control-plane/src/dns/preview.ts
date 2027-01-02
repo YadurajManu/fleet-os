@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { DesiredRecord, DnsRecord } from './provider.js'
 
 export type RecordChange = {
@@ -91,4 +92,12 @@ export function previewDnsChanges(opts: {
     conflicts,
     alreadyConfigured: changes.every((change) => change.action === 'keep'),
   }
+}
+
+// Bind destructive confirmation to the provider account, zone and records displayed.
+export function previewRevision(plan: { connectionId: string; zoneId: string; preview: DnsPreview }): string {
+  const changes = plan.preview.changes.map(({ action, desired, existing }) => ({
+    action, desired, existing: [...existing].sort((a, b) => a.id.localeCompare(b.id)),
+  }))
+  return createHash('sha256').update(JSON.stringify([plan.connectionId, plan.zoneId, changes])).digest('hex')
 }

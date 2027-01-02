@@ -1,3 +1,4 @@
+import { previewRevision } from '../dns/preview.js'
 import { and, eq } from 'drizzle-orm'
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
@@ -288,7 +289,7 @@ export async function dnsRoutes(app: FastifyInstance) {
         state: built.preview.conflicts.length ? 'AWAITING_CONFIRMATION' : 'AUTHORIZED',
         zoneId: built.zoneId, zoneName: built.zoneName, updatedAt: new Date(),
       }).where(eq(domainDnsConfigs.domainId, domainId))
-      return built
+      return { ...built, revision: previewRevision(built) }
     } catch (error) {
       const zones = (error as { zones?: unknown }).zones
       if (zones) throw ApiError.unprocessable('zone_choice_required', (error as Error).message, { zones })
@@ -298,11 +299,11 @@ export async function dnsRoutes(app: FastifyInstance) {
 
   app.post('/domains/:id/dns/configure', { preHandler: requireDomainPermission('service.update') }, async (req) => {
     const domainId = (req.params as { id: string }).id
-    const body = z.object({ confirmReplace: z.boolean().optional(), zoneId: z.string().optional() }).safeParse(req.body ?? {})
+    const body = z.object({ revision: z.string().optional(), confirmReplace: z.boolean().optional(), zoneId: z.string().optional() }).safeParse(req.body ?? {})
     if (!body.success) throw ApiError.badRequest('invalid_configure', 'Send { confirmReplace }')
     try {
       const preview = await applyDnsPreview(app.ctx, {
-        domainId, actorUserId: req.userId, confirmReplace: Boolean(body.data.confirmReplace), zoneId: body.data.zoneId,
+        domainId, actorUserId: req.userId, revision: body.data.revision, confirmReplace: Boolean(body.data.confirmReplace), zoneId: body.data.zoneId,
       })
       if (preview.conflicts.length && !body.data.confirmReplace) {
         throw ApiError.conflict('dns_conflict', 'Existing DNS records must be confirmed before they are replaced')
