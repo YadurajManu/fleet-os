@@ -57,3 +57,11 @@ Cloudflare supports Domain Connect only after a service template is published an
 ## Manual fallback
 
 If the provider is unknown, OAuth is not configured, or authorization is denied, the existing TXT and CNAME/A instructions remain on the domain card.
+
+## Rolling out stricter verification
+
+Stage the dashboard and control plane together. No schema migration is needed for this change. Confirm outbound UDP and TCP port 53 reach public IPv4 nameservers and outbound TCP port 443 reaches the ingress. Use a disposable subdomain with a new challenge. Confirm authoritative TXT, CNAME and address responses, then verify the served certificate independently. A recursive TXT hit alone cannot activate a domain. Private ingress and IPv6-only nameservers are unsupported by these probes.
+
+Clients replacing conflicting records must send the latest preview's `revision` alongside `confirmReplace` and `zoneId`. Old clients must refresh before replacing records. Change a test record after preview and confirm the old request is refused. A resumed worker must return to confirmation on conflict. Only records with matching Fleet creation history qualify for removal.
+
+Before rollout, export the zone and record the deployed image digests. Suspend automated writes if verification or provider requests regress. Restore the previous dashboard and control-plane images together and recheck existing routes. Application rollback cannot reverse DNS changes. Compare the DNS audit with the provider's current records and restore only missing entries from the export after reviewing intervening edits. A provider failure between deletion and creation still requires operator recovery.
