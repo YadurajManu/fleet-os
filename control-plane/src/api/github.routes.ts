@@ -233,6 +233,8 @@ export async function githubRoutes(app: FastifyInstance) {
           private: r.private,
           defaultBranch: r.default_branch,
           updatedAt: r.updated_at,
+          language: r.language ?? null,
+          owner: r.owner?.login ?? r.full_name.split('/')[0] ?? r.full_name,
         }))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     }

@@ -12,6 +12,7 @@ import {
 } from '../github/installations.js'
 import { normaliseRepo, repoCandidates } from '../github/repo-url.js'
 import { deployRepository } from './repo-deploy.js'
+import { cleanupPreview, deployPreview } from '../studio/preview.js'
 import { ApiError } from './errors.js'
 
 // Re-exported: this module was the original home, and callers (and tests)
@@ -114,6 +115,42 @@ export async function webhookRoutes(app: FastifyInstance) {
    * and the org's connected repositories say which fleets care. One repository
    * may be connected to several fleets; each gets its own deploy.
    */
+  async function handlePullRequest(req: FastifyRequest, reply: import('fastify').FastifyReply) {
+    const parsed = z.object({
+      action: z.string(),
+      number: z.number(),
+      pull_request: z.object({
+        head: z.object({ sha: z.string(), repo: z.object({ full_name: z.string() }).nullable() }),
+        base: z.object({ repo: z.object({ full_name: z.string() }) }),
+      }),
+      repository: z.object({ full_name: z.string(), clone_url: z.string().optional() }),
+      installation: z.object({ id: z.number() }).optional(),
+    }).safeParse(req.body)
+    if (!parsed.success) throw ApiError.unprocessable('unrecognised_payload', 'This does not look like a pull request event')
+    if (!parsed.data.installation) return { ok: true, ignored: 'no installation on the event' }
+    const claim = await orgForInstallation(app.ctx, String(parsed.data.installation.id))
+    if (!claim) return { ok: true, ignored: 'installation is not connected to an organisation' }
+    const connections = (await orgRepositories(app.ctx, claim.orgId)).filter((repo) =>
+      repo.fullName.toLowerCase() === parsed.data.repository.full_name.toLowerCase() && repo.previewEnabled
+    )
+    if (!connections.length) return { ok: true, ignored: 'previews are not enabled for this repository' }
+
+    void reply.send({ ok: true, action: parsed.data.action, pull: parsed.data.number })
+    const fork = parsed.data.pull_request.head.repo?.full_name !== parsed.data.pull_request.base.repo.full_name
+    setImmediate(() => {
+      for (const repo of connections) {
+        if (parsed.data.action === 'closed') {
+          void cleanupPreview(app, { repo, pull: parsed.data.number }).catch((err) => req.log.error({ err }, 'preview cleanup failed'))
+        } else if (['opened', 'synchronize', 'reopened'].includes(parsed.data.action)) {
+          void deployPreview(app, {
+            repo, orgId: claim.orgId, pull: parsed.data.number, sha: parsed.data.pull_request.head.sha, fork, log: req.log,
+          }).catch((err) => req.log.error({ err }, 'preview deploy failed'))
+        }
+      }
+    })
+    return reply
+  }
+
   async function handleAppPush(req: FastifyRequest, reply: import('fastify').FastifyReply) {
     const parsed = pushEvent.safeParse(req.body)
     if (!parsed.success) {
@@ -212,6 +249,7 @@ export async function webhookRoutes(app: FastifyInstance) {
     // installed on, so connecting a repository in the dashboard is the whole
     // setup — nobody adds a webhook to a repository by hand again.
     if (event === 'push') return handleAppPush(req, reply)
+    if (event === 'pull_request') return handlePullRequest(req, reply)
 
     if (event !== 'installation' && event !== 'installation_repositories') {
       return { ok: true, ignored: `event "${String(event ?? 'none')}"` }

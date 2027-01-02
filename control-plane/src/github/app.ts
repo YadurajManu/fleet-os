@@ -178,6 +178,8 @@ export type Repo = {
   private: boolean
   default_branch: string
   updated_at: string
+  language?: string | null
+  owner?: { login: string }
 }
 
 export async function listRepos(config: GitHubConfig, installationId: number): Promise<Repo[]> {
@@ -222,6 +224,44 @@ export async function branchHead(
  * checkout fail minutes later and surface as a deploy failure alert, which
  * describes a missing file as if something had broken.
  */
+export async function listBranches(
+  config: GitHubConfig,
+  installationId: number,
+  fullName: string
+): Promise<Array<{ name: string; sha: string }>> {
+  const token = await installationToken(config, installationId)
+  const branches: Array<{ name: string; sha: string }> = []
+  for (let page = 1; page <= 10; page++) {
+    const batch = await ghFetch<Array<{ name: string; commit: { sha: string } }>>(
+      `https://api.github.com/repos/${fullName}/branches?per_page=100&page=${page}`,
+      token
+    )
+    branches.push(...batch.map((branch) => ({ name: branch.name, sha: branch.commit.sha })))
+    if (batch.length < 100) break
+  }
+  return branches
+}
+
+export async function setCommitStatus(
+  config: GitHubConfig,
+  installationId: number,
+  fullName: string,
+  sha: string,
+  status: { state: 'pending' | 'success' | 'failure' | 'error'; context: string; description: string; targetUrl?: string }
+): Promise<void> {
+  const token = await installationToken(config, installationId)
+  await ghFetch(`https://api.github.com/repos/${fullName}/statuses/${sha}`, token, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      state: status.state,
+      context: status.context,
+      description: status.description.slice(0, 140),
+      target_url: status.targetUrl,
+    }),
+  })
+}
+
 export async function repoFileExists(
   config: GitHubConfig,
   installationId: number,

@@ -9,6 +9,7 @@ import { agentRoutes } from './api/agent.routes.js'
 import { fleetRoutes } from './api/fleets.routes.js'
 import { webhookRoutes } from './api/webhooks.routes.js'
 import { githubRoutes } from './api/github.routes.js'
+import { studioRoutes } from './api/studio.routes.js'
 import { installRoutes } from './api/install.routes.js'
 import { serviceRoutes } from './api/services.routes.js'
 import { appRoutes } from './api/apps.routes.js'
@@ -120,6 +121,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(pairingStatusRoutes)
   await app.register(webhookRoutes)
   await app.register(githubRoutes)
+  await app.register(studioRoutes)
   await app.register(installRoutes)
   await app.register(databaseRoutes)
   await app.register(serviceRoutes)

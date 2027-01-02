@@ -38,6 +38,10 @@
 @media (max-width: 640px) { .lost-route { padding: 2rem 1rem; gap: 2rem; } .lost-route-visual-top span:last-child { display: none; } }
 @media (prefers-reduced-motion: reduce) { .is-rerouting .lost-route-repaired { animation: none; stroke-dashoffset: 0; } }
 
+.studio-enter { animation: studio-enter 180ms var(--ease-out-expo); }
+@keyframes studio-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .studio-enter { animation: none; } }
+
 @theme {
   --font-sans: "Archivo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -67,6 +71,23 @@
 
 @layer base {
   :root { color-scheme: dark; }
+  :root[data-theme='light'] {
+    color-scheme: light;
+    --color-ink-950: #f4f6f8;
+    --color-ink-900: #ffffff;
+    --color-ink-850: #eef1f4;
+    --color-ink-800: #e6eaee;
+    --color-ink-700: #d7dee6;
+    --color-line: #d5dde6;
+    --color-line-2: #b7c2ce;
+    --color-fg: #12161c;
+    --color-fg-muted: #4d5966;
+    --color-fg-dim: #6b7682;
+    --color-signal: #0f8a4b;
+    --color-signal-dim: #0b6a39;
+    --color-warn: #9a6700;
+    --color-down: #c4372c;
+  }
 
   html {
     -webkit-font-smoothing: antialiased;

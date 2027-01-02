@@ -47,6 +47,8 @@ export default function ServiceSecrets({
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<unknown>(null)
   const [showCliHelp, setShowCliHelp] = useState(false)
+  const [draftKey, setDraftKey] = useState('')
+  const [draftValue, setDraftValue] = useState('')
 
   const { rows, missingKeys, runtimeCount, buildCount, unusedCount } = useMemo(() => {
     const stored = data?.secrets ?? []
@@ -338,6 +340,26 @@ export default function ServiceSecrets({
           </div>
         )}
       </div>
+
+      {canEdit && (
+        <form className="space-y-2 border-t border-[var(--color-line)] p-4" onSubmit={(event) => {
+          event.preventDefault()
+          if (!fleetId || !draftKey || !draftValue) return
+          setBusy(true); setActionError(null)
+          void api(`/services/${service.id}/secrets/${encodeURIComponent(draftKey)}`, { method: 'PUT', body: { value: draftValue } })
+            .then(() => { setDraftKey(''); setDraftValue(''); refetch() })
+            .catch(setActionError)
+            .finally(() => setBusy(false))
+        }}>
+          <p className="font-mono text-[11px] text-[var(--color-fg-muted)]">Write a secret. The value is stored encrypted and is never shown again.</p>
+          <div className="flex flex-wrap gap-2">
+            <input aria-label="Secret name" value={draftKey} onChange={(event) => setDraftKey(event.target.value.toUpperCase())} placeholder="DATABASE_URL" className="min-w-[160px] flex-1 rounded border border-[var(--color-line-2)] bg-[var(--color-ink-900)] px-3 py-2 font-mono text-[12px]" />
+            <input aria-label="Secret value" type="password" autoComplete="new-password" value={draftValue} onChange={(event) => setDraftValue(event.target.value)} placeholder="value" className="min-w-[160px] flex-1 rounded border border-[var(--color-line-2)] bg-[var(--color-ink-900)] px-3 py-2 font-mono text-[12px]" />
+            <Button variant="primary" disabled={busy || !draftKey || !draftValue}>Save secret</Button>
+          </div>
+          <p className="font-mono text-[10px] text-[var(--color-fg-dim)]">Takes effect on the next deploy.</p>
+        </form>
+      )}
 
       {removing && (
         <ConfirmDialog

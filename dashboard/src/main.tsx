@@ -5,6 +5,12 @@ import { AuthProvider, useAuth } from './lib/auth'
 import Shell from './components/Shell'
 import SignIn from './pages/SignIn'
 import Overview from './pages/Overview'
+import StudioHome from './pages/studio/StudioHome'
+import NewProject from './pages/studio/NewProject'
+import StudioProject from './pages/studio/StudioProject'
+import LiveDeploy from './pages/studio/LiveDeploy'
+import StudioTopology from './pages/studio/StudioTopology'
+import { applyTheme, readTheme } from './lib/theme'
 import Nodes from './pages/Nodes'
 import NodeDetail from './pages/NodeDetail'
 import Services from './pages/Services'
@@ -101,6 +107,11 @@ function Gate() {
       <Route path="account/close" element={<CloseAccountConfirm />} />
       <Route element={<Shell />}>
         <Route index element={<Overview />} />
+        <Route path="studio" element={<StudioHome />} />
+        <Route path="studio/new" element={<NewProject />} />
+        <Route path="studio/projects/:project" element={<StudioProject />} />
+        <Route path="studio/deployments/:serviceId" element={<LiveDeploy />} />
+        <Route path="studio/topology" element={<StudioTopology />} />
         <Route path="nodes" element={<Nodes />} />
         <Route path="nodes/:nodeId" element={<NodeDetail />} />
         <Route path="databases" element={<Databases />} />
@@ -121,6 +132,8 @@ function Gate() {
     </Routes>
   )
 }
+
+applyTheme(readTheme())
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

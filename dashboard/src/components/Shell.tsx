@@ -2,6 +2,8 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { api, type Service } from '../lib/api'
 import { useAuth, usePoll } from '../lib/auth'
 import { Logo, Dot } from './ui'
+import { applyTheme, readTheme, type Theme } from '../lib/theme'
+import { useState } from 'react'
 import Palette from './Palette'
 import { ErrorBoundary } from './ErrorBoundary'
 
@@ -11,6 +13,9 @@ const NAV = [
   )},
   { label: 'Nodes', to: '/nodes', icon: (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg>
+  )},
+  { label: 'Studio', to: '/studio', icon: (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><path d="M12 3v18"/><path d="M3 12h18"/><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
   )},
   { label: 'Services', to: '/services', icon: (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
@@ -41,12 +46,13 @@ const NAV = [
   )},
 ] as const
 
-const PRIMARY = NAV.filter(({ label }) => ['Overview', 'Services', 'Apps', 'Databases', 'Nodes', 'Doctor'].includes(label))
+const PRIMARY = NAV.filter(({ label }) => ['Overview', 'Studio', 'Services', 'Apps', 'Databases', 'Nodes', 'Doctor'].includes(label))
 const MORE = NAV.filter(({ label }) => !['Overview', 'Services', 'Apps', 'Databases', 'Nodes', 'Doctor'].includes(label))
 
 export default function Shell() {
   const { email, fleets, fleet, selectFleet, signOut } = useAuth()
   const { pathname } = useLocation()
+  const [theme, setTheme] = useState<Theme>(readTheme)
 
   // A count in the nav, so a service going down reaches you on whatever page
   // you happen to be on. Four were down for hours and the only way to find
@@ -134,7 +140,8 @@ export default function Shell() {
               <kbd className="rounded bg-[var(--color-ink-800)] border border-[var(--color-line-2)] px-1 py-0.2 text-[9px] text-[var(--color-fg-dim)] font-semibold">⌘K</kbd>
             </button>
 
-            <NavLink to="/services" className="hidden whitespace-nowrap rounded-[3px] bg-[var(--color-signal)] px-3 py-2 font-mono text-[11px] font-medium text-[var(--color-ink-950)] hover:opacity-90 xl:block">+ Deploy</NavLink>
+            <button type="button" onClick={() => { const next = theme === 'dark' ? 'light' : 'dark'; setTheme(next); applyTheme(next) }} className="rounded-[3px] border border-[var(--color-line)] px-2 py-1.5 font-mono text-[10px] text-[var(--color-fg-muted)]">{theme === 'dark' ? 'Light' : 'Dark'}</button>
+            <NavLink to="/studio/new" className="hidden whitespace-nowrap rounded-[3px] bg-[var(--color-signal)] px-3 py-2 font-mono text-[11px] font-medium text-[var(--color-ink-950)] hover:opacity-90 xl:block">+ Deploy</NavLink>
             {brokenCount > 0 && <NavLink to="/services" title={`${brokenCount} services need attention`} className="rounded-full bg-[var(--color-down)] px-2 py-1 font-mono text-[10px] text-[var(--color-ink-950)]">{brokenCount}</NavLink>}
             <details key={pathname} className="relative">
               <summary aria-label="Account menu" className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-full border border-[var(--color-line-2)] bg-[var(--color-ink-800)] font-mono text-[11px] text-[var(--color-fg)]">{email?.slice(0, 2).toUpperCase()}</summary>
