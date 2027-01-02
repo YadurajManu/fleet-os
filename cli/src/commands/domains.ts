@@ -3,7 +3,7 @@ import { c } from '../render.js'
 import type { Flags } from '../args.js'
 
 type Service = { id: string; name: string; project: string }
-type Domain = { id: string; host: string; kind: string; source: string; challenge: string | null; verifiedAt: string | null; primary: boolean; status: string }
+type Domain = { id: string; host: string; kind: string; source: string; challenge: string | null; verifiedAt: string | null; tlsVerifiedAt?: string | null; certificateExpiresAt?: string | null; redirectCode?: number | null; provisioning?: { state: string; lastError: string | null } | null; primary: boolean; status: string }
 type DomainList = { managed: string | null; primary: string | null; target: string; targetAddresses: string[]; domains: Domain[] }
 
 async function selected(name: string, flags: Flags): Promise<Service> {
@@ -19,7 +19,7 @@ const list = async (service: Service) => (await request<DomainList>('GET', `/ser
 export const domainsCommand = {
   async run(args: string[], flags: Flags) {
     const [verb, name, host] = args
-    if (!verb || !['add', 'check', 'primary', 'rm'].includes(verb)) {
+    if (!verb || !['add', 'check', 'primary', 'rm', 'retry', 'cert', 'redirect'].includes(verb)) {
       const fleetId = await requireFleet(typeof flags.fleet === 'string' ? flags.fleet : undefined)
       const { body } = await request<{ services: Service[] }>('GET', `/fleets/${fleetId}/services`)
       const matches = verb ? body.services.filter((s) => s.name === verb || s.id === verb) : body.services
@@ -67,12 +67,34 @@ export const domainsCommand = {
     }
     if (found.length !== 1) throw new CliError(`Use fleet domains ${verb} <service> <host>`, EXIT.usage)
     const domain = found[0]!
+    if (verb === 'cert') {
+      const result = { host: domain.host, verifiedAt: domain.tlsVerifiedAt ?? null, expiresAt: domain.certificateExpiresAt ?? null,
+        state: domain.provisioning?.state ?? domain.status, error: domain.provisioning?.lastError ?? null }
+      if (flags.json) console.log(JSON.stringify(result))
+      else console.log(`${result.host} · ${result.state} · last TLS verification ${result.verifiedAt ?? 'never'} · expires ${result.expiresAt ?? 'unknown'}${result.error ? ' · ' + result.error : ''}`)
+      return
+    }
+    if (verb === 'retry') {
+      const { body } = await request<{ state: string }>('POST', `/domains/${domain.id}/retry`, { body: {} })
+      console.log(flags.json ? JSON.stringify(body) : `${domain.host} · ${body.state}`)
+      return
+    }
+    if (verb === 'redirect') {
+      const code = args[3]
+      if (!code || !['301', '302', '307', '308', 'off'].includes(code))
+        throw new CliError('Use fleet domains redirect <service> <host> <301|302|307|308|off>', EXIT.usage)
+      const { body } = await request<{ code: number | null; target: string | null }>('POST', `${path}/${domain.id}/redirect`,
+        { body: { code: code === 'off' ? null : Number(code) } })
+      console.log(flags.json ? JSON.stringify(body) : body.code ? `${domain.host} → ${body.target} (HTTP ${body.code})` : `${domain.host} · redirect disabled`)
+      return
+    }
     if (verb === 'primary') {
       const { body } = await request<{ primary: string }>('POST', `${path}/${domain.id}/primary`)
       if (flags.json) console.log(JSON.stringify(body))
       else console.log(`${c.bold(body.primary)} is now the primary URL. The permanent Fleet URL still works.`)
       return
     }
+    if (verb !== 'rm') throw new CliError('Unknown domain operation', EXIT.usage)
     const { body } = await request<{ removed: string; primary: string | null }>('DELETE', `${path}/${domain.id}`)
     if (flags.json) console.log(JSON.stringify(body))
     else console.log(`${body.removed} removed. Primary URL: ${body.primary ?? 'none'}`)

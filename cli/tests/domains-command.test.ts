@@ -13,8 +13,10 @@ test('domains can restore the permanent Fleet URL as primary', async () => {
     paths.push(`${req.method} ${req.url}`)
     res.setHeader('content-type', 'application/json')
     if (req.url === '/fleets/fleet/services') res.end(JSON.stringify({ services: [{ id: 'service', name: 'web', project: 'demo' }] }))
-    else if (req.url === '/services/service/domains') res.end(JSON.stringify({ managed: 'web.fleet.example', primary: 'custom.example.com', domains: [] }))
+    else if (req.url === '/services/service/domains') res.end(JSON.stringify({ managed: 'web.fleet.example', primary: 'custom.example.com', domains: [{ id: 'alias', host: 'custom.example.com', status: 'https_verified' }] }))
     else if (req.url === '/services/service/domains/managed/primary') res.end(JSON.stringify({ primary: 'web.fleet.example' }))
+    else if (req.url === '/domains/alias/retry') res.end(JSON.stringify({ state: 'VERIFYING_OWNERSHIP' }))
+    else if (req.url === '/services/service/domains/alias/redirect') res.end(JSON.stringify({ code: 308, target: 'web.fleet.example' }))
     else { res.statusCode = 404; res.end('{}') }
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -28,6 +30,14 @@ test('domains can restore the permanent Fleet URL as primary', async () => {
       'GET /fleets/fleet/services', 'GET /services/service/domains',
       'POST /services/service/domains/managed/primary',
     ])
+    for (const verb of ['cert', 'retry', 'redirect']) {
+      await domainsCommand.run([verb, 'web', 'custom.example.com', '308'], { fleet: 'fleet', json: true })
+    }
+    await assert.rejects(domainsCommand.run(['redirect', 'web', 'custom.example.com', '303'], { fleet: 'fleet' }), /301/)
+    assert.deepEqual(paths.filter(path => path.startsWith('POST')).slice(1), [
+      'POST /domains/alias/retry', 'POST /services/service/domains/alias/redirect',
+    ])
+    assert.equal(paths.some(path => path.startsWith('DELETE')), false)
   } finally {
     for (const [key, value] of Object.entries({ FLEET_API: saved.api, FLEET_TOKEN: saved.token, FLEET_CONFIG: saved.config })) {
       if (value === undefined) delete process.env[key]
