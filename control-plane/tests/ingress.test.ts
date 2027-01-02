@@ -257,6 +257,26 @@ describe('routing and failover', () => {
     await ctx.redis.del('route:' + host)
   })
 
+  test('a pending rollout cannot displace a running replica and drained or offline nodes leave rotation', async () => {
+    const [next] = await ctx.db.insert(deployments).values({
+      serviceId, nodeId: nodeIds['node-b'], status: 'deploying', hostPort: portB,
+    }).returning()
+    try {
+      await invalidateRoutesForService(ctx, serviceId)
+      assert.equal((await fetchThroughEdge()).node, 'node-a')
+      await ctx.db.update(deployments).set({ status: 'running' }).where(eq(deployments.id, next!.id))
+      for (const status of ['draining', 'offline'] as const) {
+        await ctx.db.update(nodes).set({ status }).where(eq(nodes.id, nodeIds['node-a']!))
+        await invalidateRoutesForService(ctx, serviceId)
+        for (let i = 0; i < 4; i++) assert.equal((await fetchThroughEdge()).node, 'node-b')
+      }
+    } finally {
+      await ctx.db.delete(deployments).where(eq(deployments.id, next!.id))
+      await ctx.db.update(nodes).set({ status: 'online' }).where(eq(nodes.id, nodeIds['node-a']!))
+      await invalidateRoutesForService(ctx, serviceId)
+    }
+  })
+
   test('FR-8: the same URL follows the service to a new node', async () => {
     // Exactly what a failover does: supersede, place elsewhere, repoint.
     await ctx.db

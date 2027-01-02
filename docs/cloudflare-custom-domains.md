@@ -60,8 +60,27 @@ If the provider is unknown, OAuth is not configured, or authorization is denied,
 
 ## Rolling out stricter verification
 
-Stage the dashboard and control plane together. No schema migration is needed for this change. Confirm outbound UDP and TCP port 53 reach public IPv4 nameservers and outbound TCP port 443 reaches the ingress. Use a disposable subdomain with a new challenge. Confirm authoritative TXT, CNAME and address responses, then verify the served certificate independently. A recursive TXT hit alone cannot activate a domain. Private ingress and IPv6-only nameservers are unsupported by these probes.
+Stage the dashboard and control plane together. The control plane runs additive migration 0055 on startup. Verify the redirect and certificate expiry columns before exercising the new controls. Confirm outbound UDP and TCP port 53 reach public IPv4 nameservers and outbound TCP port 443 reaches the ingress. Use a disposable subdomain with a new challenge. Confirm authoritative TXT, CNAME and address responses, then verify the served certificate independently. A recursive TXT hit alone cannot activate a domain. Private ingress and IPv6-only nameservers are unsupported by these probes.
 
 Clients replacing conflicting records must send the latest preview's `revision` alongside `confirmReplace` and `zoneId`. Old clients must refresh before replacing records. Change a test record after preview and confirm the old request is refused. A resumed worker must return to confirmation on conflict. Only records with matching Fleet creation history qualify for removal.
 
-Before rollout, export the zone and record the deployed image digests. Suspend automated writes if verification or provider requests regress. Restore the previous dashboard and control-plane images together and recheck existing routes. Application rollback cannot reverse DNS changes. Compare the DNS audit with the provider's current records and restore only missing entries from the export after reviewing intervening edits. A provider failure between deletion and creation still requires operator recovery.
+Before rollout, export the zone and record the deployed image digests. Suspend automated writes if verification or provider requests regress. Restore the previous dashboard and control-plane images together and recheck existing routes. Application rollback cannot reverse DNS changes. Compare the DNS audit with the provider's current records and restore only missing entries from the export after reviewing intervening edits. Cloudflare replacements now use a [single batch](https://developers.cloudflare.com/dns/manage-dns-records/how-to/batch-record-changes/). Propagation can still be uneven. After an ambiguous timeout, refresh the preview and check the provider before retrying.
+
+## Domain operations
+
+Use the same fleet and project for both services. The following examples assume both names already point to Fleet and pass verification.
+
+```sh
+fleet domains cert web example.com --json
+fleet domains retry web www.example.com
+fleet domains primary web example.com
+fleet domains redirect web www.example.com 307
+fleet domains redirect web www.example.com off
+fleet domains transfer web www.example.com frontend
+```
+
+A redirect follows the current primary address and preserves the path and query. Choose 302 or 307 for temporary redirects and 301 or 308 for permanent redirects. 307 and 308 preserve the method. To reverse an apex and www redirect, make the other hostname primary first. Permanent redirects can persist in clients. A transfer takes only a verified non-primary manual alias with no redirect and a running public destination in the same fleet. The destination does not inherit primary status. Move back using the same command with the service names exchanged.
+
+The dashboard's HTTP traffic section shows hourly counts for completed routed HTTP requests, response status, mean duration, bytes written including headers, and ingress failures. WebSocket traffic, requests without a matching route and incomplete streams are excluded. Data expires after 25 hours. Missing buckets can also mean a monitoring interruption. The certificate expiration is the last observed leaf certificate date. Check a domain again after renewal. TLS issuance and renewal remain with Caddy.
+
+For rollback use the saved upgrade script and retain the two nullable columns. Recheck service routes, including primary aliases. Restore the application before deciding whether a database restore is needed. No multi-ingress certificate sharing, wildcard DNS-01 or Cloudflare orange-cloud validation is enabled by this release.
