@@ -2,15 +2,23 @@ import { and, desc, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import type { FastifyInstance } from 'fastify'
 import {
-  fleets, githubRepositories, services, deployments, studioDrafts, studioEnvironments, studioProjects,
+  fleets, githubRepositories, services, deployments, studioDrafts, studioEnvironments, studioProjects, nodes,
 } from '../db/schema.js'
 import {
   authenticatedCloneUrl, branchHead, listBranches, listRepos,
 } from '../github/app.js'
 import { requireOrgInstallation } from '../github/installations.js'
 import { inspectRepository } from '../studio/inspect.js'
+import { preflightPlan, renderManifest, sanitizeDraftPayload, type StudioPlan } from '../studio/plan.js'
 import { parseManifest, ManifestError } from '../manifest/parse.js'
+import { listSecrets } from '../secrets/store.js'
 import { syncManifest } from '../manifest/sync.js'
+import { fleetSnapshot } from '../scheduler/snapshot.js'
+import { placeDatabase } from '../databases/placement.js'
+import { inspectCheckout } from '../studio/inspect.js'
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { deployRepository } from './repo-deploy.js'
 import { deployFromPush } from './deploy.js'
 import { repoCandidates } from '../github/repo-url.js'
@@ -20,6 +28,48 @@ import { requireFleetPermission } from './guards.js'
 import { loadService, requireServicePermission } from './services.routes.js'
 
 const projectName = z.string().regex(/^[a-z0-9]([a-z0-9-]{0,46}[a-z0-9])?$/)
+
+async function placementForPlan(app: FastifyInstance, fleetId: string, plan: StudioPlan) {
+  const snapshot = await fleetSnapshot(app.ctx, fleetId)
+  return plan.databases.map((database) => {
+    const decision = placeDatabase({
+      id: database.name,
+      name: database.name,
+      memoryMb: database.ramMb,
+      cpu: database.cpu,
+      diskMb: database.diskMb,
+    }, snapshot.nodes)
+    return {
+      database: database.name,
+      engine: database.engine,
+      recommendedNode: decision.outcome === 'placed' ? decision.nodeName : null,
+      summary: decision.outcome === 'no_eligible_node' ? decision.summary : null,
+      candidates: decision.candidates,
+      rejected: decision.rejected,
+      warnings: decision.warnings,
+    }
+  })
+}
+
+async function writeRaunakFixture(root: string) {
+  await writeFile(join(root, 'Dockerfile'), 'FROM node:22-alpine\nWORKDIR /app\nCOPY package.json ./\nRUN npm install --omit=dev\nCOPY . .\nEXPOSE 3000\nCMD ["npm", "start"]\n')
+  await writeFile(join(root, 'package.json'), JSON.stringify({
+    name: 'raunak',
+    scripts: { start: 'node server.js' },
+    dependencies: { express: '4.19.2', pg: '8.12.0', ioredis: '5.4.1' },
+  }, null, 2))
+  await writeFile(join(root, 'server.js'), 'require("http").createServer((_, res) => res.end("ok")).listen(process.env.PORT || 3000)\n')
+  await writeFile(join(root, '.env.example'), [
+    'PORT=3000',
+    'DATABASE_URL=',
+    'REDIS_URL=',
+    'JWT_SECRET=',
+    'STRIPE_SECRET_KEY=',
+    'SMTP_URL=',
+    'S3_BUCKET=',
+    'NEXT_PUBLIC_APP_URL=',
+  ].join('\n') + '\n')
+}
 
 function githubOrThrow(app: FastifyInstance) {
   if (!app.ctx.github) throw new ApiError(501, 'github_not_configured', 'No GitHub App is configured on this control plane.')
@@ -91,6 +141,29 @@ export async function studioRoutes(app: FastifyInstance) {
       repository: { fullName: repo.full_name, private: repo.private, defaultBranch: repo.default_branch, branch, sha, language: repo.language ?? null },
       project,
       ...inspected,
+      placement: await placementForPlan(app, fleetId, inspected.plan),
+    }
+  })
+
+  app.post('/fleets/:fleetId/studio/inspect-fixture', { preHandler: requireFleetPermission('service.create') }, async (req) => {
+    if (process.env.NODE_ENV === 'production' && process.env.FLEET_STUDIO_FIXTURES !== '1') {
+      throw ApiError.notFound('Fixture inspection')
+    }
+    const { fleetId } = req.params as { fleetId: string }
+    const [fleet] = await db.select().from(fleets).where(eq(fleets.id, fleetId)).limit(1)
+    if (!fleet) throw ApiError.notFound('Fleet')
+    const parent = await mkdtemp(join(tmpdir(), 'fleet-studio-'))
+    const root = join(parent, 'raunak')
+    await mkdir(root, { recursive: true })
+    await writeRaunakFixture(root)
+    const inspected = await inspectCheckout(root, 'raunak', fleet.name)
+    const plan = { ...inspected.plan, sha: 'fixture-raunak-v2' }
+    return {
+      repository: { fullName: 'YadurajManu/raunak', private: true, defaultBranch: 'main', branch: 'main', sha: 'fixture-raunak-v2', language: 'JavaScript' },
+      project: 'raunak',
+      ...inspected,
+      plan,
+      placement: await placementForPlan(app, fleetId, plan),
     }
   })
 
@@ -116,16 +189,60 @@ export async function studioRoutes(app: FastifyInstance) {
       project: projectName,
       payload: z.record(z.string(), z.unknown()),
     }).parse(req.body)
+    const payload = sanitizeDraftPayload(body.payload)
     if (body.id) {
-      const [updated] = await db.update(studioDrafts).set({ source: body.source, project: body.project, payload: body.payload, updatedAt: new Date() })
+      const [updated] = await db.update(studioDrafts).set({ source: body.source, project: body.project, payload, updatedAt: new Date() })
         .where(and(eq(studioDrafts.id, body.id), eq(studioDrafts.fleetId, fleetId))).returning()
       if (!updated) throw ApiError.notFound('Draft')
       return { draft: updated }
     }
     const [created] = await db.insert(studioDrafts).values({
-      fleetId, createdByUserId: req.userId, source: body.source, project: body.project, payload: body.payload,
+      fleetId, createdByUserId: req.userId, source: body.source, project: body.project, payload,
     }).returning()
     return { draft: created }
+  })
+
+  app.post('/fleets/:fleetId/studio/manifest', { preHandler: requireFleetPermission('service.create') }, async (req) => {
+    const body = z.object({ plan: z.record(z.string(), z.unknown()) }).parse(req.body)
+    return { manifest: renderManifest(body.plan as StudioPlan) }
+  })
+
+  app.post('/fleets/:fleetId/studio/preflight', { preHandler: requireFleetPermission('service.create') }, async (req) => {
+    const { fleetId } = req.params as { fleetId: string }
+    const body = z.object({
+      plan: z.record(z.string(), z.unknown()),
+      manifest: z.string().min(1),
+      github: z.object({
+        installationId: z.number().int().positive(),
+        fullName: z.string().min(3),
+        branch: z.string().min(1),
+        sha: z.string().min(7),
+      }).optional(),
+    }).parse(req.body)
+
+    const fleetNodes = await db.select({ name: nodes.name, id: nodes.id }).from(nodes).where(eq(nodes.fleetId, fleetId))
+    const [fleet] = await db.select().from(fleets).where(eq(fleets.id, fleetId)).limit(1)
+    if (!fleet) throw ApiError.notFound('Fleet')
+    const liveIds = new Set(await app.ctx.heartbeats.liveNodes(fleetId, {
+      intervalSec: fleet.heartbeatIntervalSec,
+      threshold: fleet.heartbeatMissThreshold,
+    }))
+    const secrets = await listSecrets(app.ctx, fleetId)
+    let currentSha: string | null = null
+    if (body.github) {
+      const github = githubOrThrow(app)
+      await requireOrgInstallation(app.ctx, req.orgId!, body.github.installationId)
+      currentSha = await branchHead(github, body.github.installationId, body.github.fullName, body.github.branch)
+    }
+    return preflightPlan({
+      plan: body.plan as StudioPlan,
+      manifest: body.manifest,
+      configuredSecrets: secrets.map((secret) => secret.key),
+      nodeNames: fleetNodes.map((node) => node.name),
+      liveNodeNames: fleetNodes.filter((node) => liveIds.has(node.id)).map((node) => node.name),
+      inspectedSha: body.github?.sha ?? (body.plan as StudioPlan).sha,
+      currentSha,
+    })
   })
 
   app.post('/fleets/:fleetId/studio/projects', { preHandler: requireFleetPermission('service.create') }, async (req, reply) => {
@@ -140,13 +257,44 @@ export async function studioRoutes(app: FastifyInstance) {
         installationId: z.number().int().positive(),
         fullName: z.string().min(3),
         branch: z.string().min(1),
+        sha: z.string().min(7).optional(),
       }).optional(),
+      plan: z.record(z.string(), z.unknown()).optional(),
       deploy: z.boolean().default(true),
       confirmProduction: z.boolean().default(false),
     }).parse(req.body)
 
     if (body.deploy && !body.confirmProduction) {
       throw ApiError.unprocessable('confirm_production', 'Confirm this deploys to production before Fleet starts the release.')
+    }
+
+    if (body.deploy && body.plan) {
+      const fleetNodes = await db.select({ name: nodes.name, id: nodes.id }).from(nodes).where(eq(nodes.fleetId, fleetId))
+      const [fleet] = await db.select().from(fleets).where(eq(fleets.id, fleetId)).limit(1)
+      if (!fleet) throw ApiError.notFound('Fleet')
+      const liveIds = new Set(await app.ctx.heartbeats.liveNodes(fleetId, {
+        intervalSec: fleet.heartbeatIntervalSec,
+        threshold: fleet.heartbeatMissThreshold,
+      }))
+      const secrets = await listSecrets(app.ctx, fleetId)
+      let currentSha: string | null = null
+      if (body.github) {
+        const github = githubOrThrow(app)
+        await requireOrgInstallation(app.ctx, req.orgId!, body.github.installationId)
+        currentSha = await branchHead(github, body.github.installationId, body.github.fullName, body.github.branch)
+      }
+      const checked = preflightPlan({
+        plan: body.plan as StudioPlan,
+        manifest: body.manifest,
+        configuredSecrets: secrets.map((secret) => secret.key),
+        nodeNames: fleetNodes.map((node) => node.name),
+        liveNodeNames: fleetNodes.filter((node) => liveIds.has(node.id)).map((node) => node.name),
+        inspectedSha: body.github?.sha ?? (body.plan as StudioPlan).sha,
+        currentSha,
+      })
+      if (!checked.ok) {
+        throw ApiError.unprocessable('preflight_failed', 'Resolve the blocking configuration issues before deploying.', checked.issues)
+      }
     }
 
     let parsed
@@ -187,7 +335,13 @@ export async function studioRoutes(app: FastifyInstance) {
         set: { branch: body.github.branch, installationId: String(body.github.installationId), cloneUrl: repo.clone_url },
       }).returning()
       if (body.deploy) {
-        const sha = await branchHead(github, body.github.installationId, repo.full_name, body.github.branch)
+        const sha = body.github.sha ?? await branchHead(github, body.github.installationId, repo.full_name, body.github.branch)
+        if (body.github.sha) {
+          const current = await branchHead(github, body.github.installationId, repo.full_name, body.github.branch)
+          if (current !== body.github.sha) {
+            throw ApiError.unprocessable('source_revision_changed', 'The branch moved since inspection. Reinspect the repository before deploying.')
+          }
+        }
         deploying = { sha }
         setImmediate(() => {
           void deployRepository(app, {
