@@ -211,8 +211,20 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
                 </div>
               </div>}
               {domain.kind === 'custom' && <div className="mt-4 grid gap-3 border-t border-[var(--color-line)] pt-3 md:grid-cols-2">
-                <div className="font-mono text-[10.5px] text-[var(--color-fg-muted)]"><span className="block uppercase text-[var(--color-fg-dim)]">1 · Prove ownership · TXT</span><span className="mt-1 block [overflow-wrap:anywhere]">_fleet-challenge.{domain.host}</span><Copyable text={`_fleet-challenge.${domain.host}`} /><span className="mt-1 block [overflow-wrap:anywhere]">{domain.challenge}</span>{domain.challenge && <Copyable text={domain.challenge} />}</div>
-                <div className="font-mono text-[10.5px] text-[var(--color-fg-muted)]"><span className="block uppercase text-[var(--color-fg-dim)]">2 · Point DNS</span><span className="mt-1 block [overflow-wrap:anywhere]">Subdomain: CNAME {domain.host} → {data.target}</span><Copyable text={data.target} /><span className="mt-1 block [overflow-wrap:anywhere]">Apex: A {data.targetAddresses.join(', ') || 'look up the ingress IP'}</span>{data.targetAddresses.length > 0 && <Copyable text={data.targetAddresses.join(', ')} />}<span className="mt-1 block">DNS-only; proxy off. Remove other A/AAAA records. Direct TLS exposes the ingress IP.</span>{check && !check.routing && <span className="mt-1 block text-[var(--color-warn)]">Current A: {check.observedA.join(', ') || 'not found'} · AAAA: {check.observedAAAA.join(', ') || 'none'}</span>}</div>
+                <div className="min-w-0 space-y-2 font-mono text-xs text-[var(--color-fg-muted)]">
+                  <span className="block uppercase">1 · Prove ownership · TXT</span>
+                  <Copyable wrap text={`_fleet-challenge.${domain.host}`} />
+                  {domain.challenge && <Copyable wrap text={domain.challenge} />}
+                </div>
+                <div className="min-w-0 space-y-2 font-mono text-xs text-[var(--color-fg-muted)]">
+                  <span className="block uppercase">2 · Point DNS</span>
+                  <span className="block">Subdomain · CNAME target</span>
+                  <Copyable wrap text={data.target} />
+                  <span className="block">Apex · A records</span>
+                  {data.targetAddresses.map(ip => <Copyable wrap key={ip} text={ip} />)}
+                  {!data.targetAddresses.length && <span className="block">Look up the ingress IP</span>}
+                  <span className="block">Use DNS only with proxy off. Direct TLS exposes the ingress IP.</span>
+                  {check && !check.routing && <span className="mt-1 block text-[var(--color-warn)]">Current A: {check.observedA.join(', ') || 'not found'} · AAAA: {check.observedAAAA.join(', ') || 'none'}</span>}</div>
               </div>}
             </div>
           })}

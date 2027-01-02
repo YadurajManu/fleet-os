@@ -241,20 +241,35 @@ export function Empty({ title, hint, action }: { title: string; hint?: string; a
   )
 }
 
-export function Copyable({ text, className = '' }: { text: string; className?: string }) {
+export function Copyable({ text, className = '', wrap = false }: { text: string; className?: string; wrap?: boolean }) {
+  const [feedback, setFeedback] = useState('')
+  useEffect(() => {
+    if (!feedback) return
+    const timer = window.setTimeout(() => setFeedback(''), 2000)
+    return () => window.clearTimeout(timer)
+  }, [feedback])
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text)
+      setFeedback('Copied')
+    } catch {
+      setFeedback('Copy failed')
+    }
+  }
   return (
     <button
-      onClick={() => void navigator.clipboard?.writeText(text)}
+      onClick={() => void copy()}
+      aria-label={`Copy ${text}`}
       title="copy"
-      className={`group inline-flex max-w-full items-center gap-2 truncate font-mono text-[11.5px] text-[var(--color-fg-muted)] transition-colors duration-300 hover:text-[var(--color-fg)] ${className}`}
+      className={`group inline-flex max-w-full items-center gap-2 ${wrap ? 'w-full justify-between text-left' : 'truncate'} font-mono text-[11.5px] text-[var(--color-fg-muted)] transition-colors duration-300 hover:text-[var(--color-fg)] ${className}`}
     >
       {/* min-w-0 because a flex item defaults to min-width:auto, which means
           "never shrink below my content". Without it `truncate` has nothing to
           truncate to: the span holds its full width, the button holds the
           span, and a long value — an install command, a fleet id — pushes its
           whole panel wider than the viewport instead of ellipsising. */}
-      <span className="min-w-0 truncate">{text}</span>
-      <span className="shrink-0 text-[10px] text-[var(--color-fg-dim)] opacity-0 transition-opacity group-hover:opacity-100">copy</span>
+      <span className={wrap ? 'min-w-0 [overflow-wrap:anywhere] select-text' : 'min-w-0 truncate'}>{text}</span>
+      <span role="status" className={`shrink-0 text-[10px] text-[var(--color-fg-muted)] motion-safe:transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 ${wrap || feedback ? '' : 'opacity-0'}`}>{feedback || 'Copy'}</span>
     </button>
   )
 }
