@@ -51,6 +51,7 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
       ['domains [service]', 'List permanent, friendly, and verified custom URLs'],
       ['domains add <service> <host>', 'Add a Fleet name or show DNS proof for your domain'],
       ['domains check <service> [host]', 'Check ownership and routing DNS'],
+      ['domains transfer <service> <host> <destination>', 'Move an eligible manual alias within this fleet'],
       ['domains cert <service> <host>', 'Show last TLS verification and certificate expiration'],
       ['domains retry <service> <host>', 'Retry domain verification'],
       ['domains redirect <service> <host> <301|302|307|308|off>', 'Redirect to the current primary URL'],
