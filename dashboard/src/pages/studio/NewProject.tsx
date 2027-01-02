@@ -3,19 +3,11 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { useAuth, usePoll } from '../../lib/auth'
 import { Button, ErrorNote, Panel } from '../../components/ui'
+import ConfigWizard from './wizard/ConfigWizard'
+import type { InspectResult } from './wizard/types'
 
 type Repo = { fullName: string; private: boolean; defaultBranch: string; updatedAt: string; language: string | null; owner: string }
-type Inspect = {
-  repository: { fullName: string; branch: string; sha: string; private: boolean; language: string | null }
-  project: string
-  manifest: string
-  questions: string[]
-  dockerfiles: Array<{ path: string; content: string }>
-  confidence: string
-  notes: string[]
-  hasManifest: boolean
-  discovery: { services: Array<{ name: string; dir: string; detection: { framework: string; label: string; port: number; healthPath: string | null; hasDockerfile: boolean }; secrets: string[]; env: string[] }>; databases: Array<{ name: string; engine: string }> }
-}
+type Inspect = InspectResult
 
 const SOURCES = [
   { id: 'github', title: 'Import GitHub repository', body: 'Connect the existing GitHub App, pick a repo, and let Fleet inspect it.' },
@@ -92,7 +84,18 @@ export default function NewProject() {
       setInspect(result)
       setManifest(result.manifest)
       setProject(result.project)
-      await api(`/fleets/${fleet!.id}/studio/drafts`, { method: 'PUT', body: { source: 'github', project: result.project, payload: result } })
+      await api(`/fleets/${fleet!.id}/studio/drafts`, { method: 'PUT', body: { source: 'github', project: result.project, payload: { plan: result.plan, repository: result.repository } } })
+    } catch (err) { setError(err) } finally { setBusy(false) }
+  }
+
+  async function runFixture() {
+    setBusy(true); setError(null)
+    try {
+      const result = await api<Inspect>(`/fleets/${fleet!.id}/studio/inspect-fixture`, { method: 'POST', body: {} })
+      setSource('github')
+      setInspect(result)
+      setManifest(result.manifest)
+      setProject(result.project)
     } catch (err) { setError(err) } finally { setBusy(false) }
   }
 
@@ -110,10 +113,12 @@ export default function NewProject() {
 
   return (
     <div className="studio-enter space-y-6">
-      <div>
-        <Link to="/studio" className="font-mono text-[11px] text-[var(--color-fg-dim)]">← projects</Link>
-        <h1 className="mt-2 text-[28px] font-semibold tracking-[-0.04em]">New project</h1>
-      </div>
+      {!inspect && (
+        <div>
+          <Link to="/studio" className="font-mono text-[11px] text-[var(--color-fg-dim)]">← projects</Link>
+          <h1 className="mt-2 text-[28px] font-semibold tracking-[-0.04em]">New project</h1>
+        </div>
+      )}
       <ErrorNote error={error} />
       {!source && (
         <div className="grid gap-3 md:grid-cols-2">
@@ -126,7 +131,7 @@ export default function NewProject() {
         </div>
       )}
 
-      {source === 'github' && (
+      {source === 'github' && !inspect && (
         <Panel title="github repository">
           <div className="space-y-4 p-4">
             {status.loading && <p className="font-mono text-[11px] text-[var(--color-fg-dim)]">Checking the GitHub App…</p>}
@@ -152,33 +157,27 @@ export default function NewProject() {
                   </select>
                 </label>
               )}
-              <Button variant="primary" disabled={!selected || busy} onClick={() => void runInspect()}>{busy ? 'Inspecting…' : 'Inspect repository'}</Button>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="primary" disabled={!selected || busy} onClick={() => void runInspect()}>{busy ? 'Inspecting…' : 'Inspect repository'}</Button>
+                <Button disabled={busy} onClick={() => void runFixture()}>Inspect local Raunak fixture</Button>
+              </div>
             </>}
+            {!installationId && (
+              <Button disabled={busy} onClick={() => void runFixture()}>Inspect local Raunak fixture</Button>
+            )}
           </div>
         </Panel>
       )}
 
-      {inspect && (
-        <Panel title="detected configuration">
-          <div className="space-y-3 p-4">
-            <p className="font-mono text-[11px] text-[var(--color-fg-muted)]">Confidence {inspect.confidence} · {inspect.repository.sha.slice(0, 7)} · {inspect.hasManifest ? 'existing fleet.yaml' : 'generated manifest'}</p>
-            {inspect.discovery.services.map((service) => (
-              <div key={service.name} className="border border-[var(--color-line)] p-3 font-mono text-[11px]">
-                <div>{service.name} · {service.detection.label} · port {service.detection.port}</div>
-                <div className="text-[var(--color-fg-dim)]">{service.dir} · health {service.detection.healthPath ?? 'not assumed'} · secrets {service.secrets.join(', ') || 'none detected'}</div>
-              </div>
-            ))}
-            {inspect.questions.map((question) => <p key={question} className="text-[12px] text-[var(--color-warn)]">{question}</p>)}
-            <label className="block font-mono text-[11px]">Project name<input value={project} onChange={(event) => setProject(event.target.value)} className="mt-1 w-full rounded border border-[var(--color-line-2)] bg-[var(--color-ink-900)] px-3 py-2" /></label>
-            <details>
-              <summary className="cursor-pointer font-mono text-[11px]">Preview and edit fleet.yaml</summary>
-              <textarea value={manifest} onChange={(event) => setManifest(event.target.value)} rows={16} className="mt-2 w-full rounded border border-[var(--color-line-2)] bg-[var(--color-ink-950)] p-3 font-mono text-[11px]" />
-            </details>
-            {inspect.dockerfiles[0] && <details><summary className="cursor-pointer font-mono text-[11px]">Generated Dockerfile · not committed</summary><pre className="mt-2 overflow-auto bg-[var(--color-ink-950)] p-3 font-mono text-[11px]">{inspect.dockerfiles[0].content}</pre></details>}
-            <label className="flex items-center gap-2 font-mono text-[11px]"><input type="checkbox" checked={confirm} onChange={(event) => setConfirm(event.target.checked)} /> Deploy this to production</label>
-            <Button variant="primary" disabled={!confirm || busy} onClick={() => void create({ source: 'github', project, manifest, generatedFiles: inspect.dockerfiles, github: { installationId: installationId!, fullName: inspect.repository.fullName, branch: inspect.repository.branch } })}>Create and deploy</Button>
-          </div>
-        </Panel>
+      {inspect && fleet && (
+        <ConfigWizard
+          fleetId={fleet.id}
+          fleetName={fleet.name}
+          installationId={installationId}
+          inspect={inspect}
+          onBack={() => setInspect(null)}
+          onDeployed={(serviceId, createdProject) => navigate(serviceId ? `/studio/deployments/${serviceId}` : `/studio/projects/${createdProject ?? inspect.project}`)}
+        />
       )}
 
       {source === 'image' && (
