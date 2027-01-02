@@ -1,3 +1,4 @@
+import { readTraffic } from '../ingress/traffic.js'
 import { and, eq, isNotNull, or } from 'drizzle-orm'
 import { z } from 'zod'
 import type { FastifyInstance } from 'fastify'
@@ -27,6 +28,20 @@ export async function domainRoutes(app: FastifyInstance) {
   // DNS-only direct-TLS hostname. A customer subdomain may CNAME here; an apex
   // points its A record at the same public addresses.
   const target = `fleetregistry.${zone}`
+
+  app.get('/services/:serviceId/domains/traffic', { preHandler: requireServicePermission('service.read') }, async req => {
+    const { service } = await loadService(app, req.params as { serviceId: string })
+    const input = z.object({ domainId: z.string().uuid().optional(), hours: z.coerce.number().int().min(1).max(24).default(24) }).safeParse(req.query)
+    if (!input.success) throw ApiError.badRequest('invalid_time_range', 'Use 1 to 24 hours and an optional domain ID')
+    let host = '*'
+    if (input.data.domainId) {
+      const [alias] = await db.select({ host: serviceDomains.host }).from(serviceDomains)
+        .where(and(eq(serviceDomains.id, input.data.domainId), eq(serviceDomains.serviceId, service.id)))
+      if (!alias) throw ApiError.notFound('Domain')
+      host = alias.host
+    }
+    return { host, buckets: await readTraffic(app.ctx, service.id, host, input.data.hours) }
+  })
 
   app.get('/services/:serviceId/domains', { preHandler: requireServicePermission('service.read') }, async (req) => {
     const { service } = await loadService(app, req.params as { serviceId: string })

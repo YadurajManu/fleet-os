@@ -1,3 +1,4 @@
+import DomainTraffic from './DomainTraffic'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { usePoll } from '../lib/auth'
@@ -273,6 +274,7 @@ export default function ServiceDomains({ serviceId, canEdit }: { serviceId: stri
           })}
           {!data?.domains.length && <p className="font-mono text-[11px] text-[var(--color-fg-dim)]">No additional addresses yet. The permanent Fleet URL is already serving.</p>}
         </div>
+        <DomainTraffic key={serviceId} path={path} domains={data.domains} />
       </>}
     </div>
     <ConfirmDialog open={!!remove} title="Remove domain" body={remove && <>

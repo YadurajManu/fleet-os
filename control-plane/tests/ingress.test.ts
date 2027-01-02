@@ -1,3 +1,4 @@
+import { readTraffic } from '../src/ingress/traffic.js'
 import 'dotenv/config'
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -248,6 +249,10 @@ describe('routing and failover', () => {
       assert.equal(response.status, code)
       assert.equal(response.headers.location, `https://${svc!.hostname}//other.example/path?q=2`)
     }
+    const buckets = await readTraffic(ctx, serviceId, host, 2)
+    assert.equal(buckets.reduce((sum, row) => sum + row.requests, 0), 4)
+    assert.equal(buckets.reduce((sum, row) => sum + (row.status['308'] ?? 0), 0), 1)
+    assert.ok(buckets.some(row => row.bytes > 0))
     await ctx.db.delete(serviceDomains).where(eq(serviceDomains.id, alias!.id))
     await ctx.redis.del('route:' + host)
   })

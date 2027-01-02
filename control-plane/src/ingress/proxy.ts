@@ -1,3 +1,4 @@
+import { recordTraffic } from './traffic.js'
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { Socket } from 'node:net'
@@ -69,6 +70,9 @@ async function handle(
   const host = req.headers.host
   if (!host) return fail(res, 400, 'no_host', 'Request has no Host header')
 
+  const startedAt = performance.now()
+  const socket = res.socket
+  const before = socket?.bytesWritten ?? 0
   let route
   try {
     route = await resolveRoute(ctx, host)
@@ -88,6 +92,13 @@ async function handle(
         `and that a deployment is running.`
     )
   }
+
+  const resolved = route
+  res.once('finish', () => {
+    const bytes = Math.max(0, (socket?.bytesWritten ?? before) - before)
+    void recordTraffic(ctx, resolved, res.statusCode, performance.now() - startedAt, bytes,
+      res.statusCode >= 500 && res.hasHeader('x-fleet-ingress')).catch(() => {})
+  })
 
   if (route.redirect) {
     const path = req.url?.startsWith('/') ? req.url : '/'
@@ -348,10 +359,10 @@ export function forwardedHeaders(
 
 function fail(res: ServerResponse, status: number, code: string, message: string) {
   const body = JSON.stringify({ error: { code, message } })
+  res.setHeader('x-fleet-ingress', code)
   res.writeHead(status, {
     'content-type': 'application/json',
     'content-length': Buffer.byteLength(body),
-    'x-fleet-ingress': code,
   })
   res.end(body)
 }
